@@ -12,13 +12,19 @@ from crawling_mcp.domain.articles import Article
 from crawling_mcp.domain.collection import ArticleDiscoverySummary
 from crawling_mcp.domain.enums import CrawlJobStatus
 from crawling_mcp.domain.models import PageItem, SupportedSite
-from crawling_mcp.domain.monitoring import CollectionResult, CrawlRun, CrawlTarget
+from crawling_mcp.domain.monitoring import (
+    CollectionResult,
+    ConfigureTargetRequest,
+    CrawlRun,
+    CrawlTarget,
+)
 
 
 class MonitoringApplication:
     def __init__(self) -> None:
         self.target_id = uuid4()
         self.article_id = uuid4()
+        self.configure_request: ConfigureTargetRequest | None = None
 
     async def scrape_page(self, request: Any) -> PageItem:
         return PageItem(url=request.url)
@@ -35,7 +41,8 @@ class MonitoringApplication:
     async def list_crawl_targets(self, *, enabled: bool | None, limit: int) -> list[CrawlTarget]:
         return [CrawlTarget(id=self.target_id, url="https://example.com", interval_seconds=60)]
 
-    async def configure_crawl_target(self, request: Any) -> CrawlTarget:
+    async def configure_crawl_target(self, request: ConfigureTargetRequest) -> CrawlTarget:
+        self.configure_request = request
         return (await self.list_crawl_targets(enabled=None, limit=1))[0]
 
     async def run_crawl_target(self, target_id: UUID) -> CollectionResult:
@@ -84,6 +91,22 @@ def structured(result: Any) -> dict[str, Any]:
     assert isinstance(result, tuple)
     assert isinstance(result[1], dict)
     return result[1]
+
+
+@pytest.mark.parametrize("fields", [{}, {"auth_profile": None}, {"auth_profile": "reader"}])
+@pytest.mark.asyncio
+async def test_configure_target_preserves_auth_profile_presence(fields: dict[str, Any]) -> None:
+    server = FastMCP("test")
+    application = MonitoringApplication()
+    register_tools(server, application)
+    result = await server.call_tool(
+        "configure_crawl_target", {"target_id": str(application.target_id), **fields}
+    )
+
+    assert structured(result)["id"] == str(application.target_id)
+    request = application.configure_request
+    assert request is not None
+    assert request.model_dump(exclude_unset=True, exclude={"target_id"}) == fields
 
 
 @pytest.mark.asyncio

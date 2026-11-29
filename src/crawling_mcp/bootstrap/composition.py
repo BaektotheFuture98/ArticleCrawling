@@ -37,6 +37,7 @@ from crawling_mcp.adapters.outbound.network.egress_proxy import SafeEgressProxy
 from crawling_mcp.adapters.outbound.network.robots import RobotsTxtChecker
 from crawling_mcp.adapters.outbound.network.security import UrlSecurityValidator
 from crawling_mcp.adapters.outbound.persistence.file_repository import FileRepository
+from crawling_mcp.adapters.outbound.persistence.iceberg import IcebergArticleRepository
 from crawling_mcp.adapters.outbound.persistence.memory_repository import InMemoryRepository
 from crawling_mcp.adapters.outbound.persistence.monitoring_memory import InMemoryMonitoringStore
 from crawling_mcp.adapters.outbound.persistence.postgres import PostgresMonitoringStore
@@ -46,7 +47,7 @@ from crawling_mcp.application.collection_query_service import CollectionQuerySer
 from crawling_mcp.application.crawl_service import CrawlService
 from crawling_mcp.application.ports.outbound.monitoring import MonitoringUnitOfWorkFactory
 from crawling_mcp.application.ports.outbound.repository import CrawlRepository
-from crawling_mcp.bootstrap.config import Settings
+from crawling_mcp.bootstrap.config import IcebergSettings, Settings
 from crawling_mcp.domain.articles import Article
 from crawling_mcp.domain.collection import ArticleDiscoverySummary
 from crawling_mcp.domain.models import (
@@ -180,7 +181,9 @@ class ApplicationContainer:
         return await self.collection_query_service.get_article(article_id)
 
 
-def build_container(settings: Settings | None = None) -> ApplicationContainer:
+def build_container(
+    settings: Settings | None = None, *, iceberg_settings: IcebergSettings | None = None
+) -> ApplicationContainer:
     """Build the dependency graph without starting external resources."""
     configured = settings or Settings()
     validator = UrlSecurityValidator(
@@ -213,9 +216,12 @@ def build_container(settings: Settings | None = None) -> ApplicationContainer:
         repository = InMemoryRepository()
         monitoring_store = cast(MonitoringStore, InMemoryMonitoringStore())
     elif configured.repository == "postgres":
+        if iceberg_settings is None:
+            iceberg_settings = IcebergSettings()  # type: ignore[call-arg]
+        articles = IcebergArticleRepository(iceberg_settings)
         engine = create_async_engine(configured.postgres_dsn)
         repository = InMemoryRepository()
-        monitoring_store = cast(MonitoringStore, PostgresMonitoringStore(engine))
+        monitoring_store = cast(MonitoringStore, PostgresMonitoringStore(engine, articles))
     else:
         repository = FileRepository(configured.data_dir / "results")
         monitoring_store = cast(MonitoringStore, InMemoryMonitoringStore())

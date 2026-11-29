@@ -18,19 +18,6 @@ json_type = postgresql.JSONB()
 uuidv7_default = sa.text("uuidv7()")
 now_default = sa.text("CURRENT_TIMESTAMP")
 
-# Existing externally-owned final table. Alembic validates but never creates or drops it.
-article = sa.Table(
-    "article",
-    metadata,
-    sa.Column("id", uuid_type, primary_key=True, server_default=uuidv7_default),
-    sa.Column("ar_title", sa.Text(), nullable=True),
-    sa.Column("ar_content", sa.Text(), nullable=True),
-    sa.Column("reporter", sa.String(100), nullable=True),
-    sa.Column("publisher", sa.String(100), nullable=True),
-    sa.Column("url", sa.Text(), nullable=True),
-    sa.Column("published_at", sa.DateTime(timezone=False), nullable=True),
-)
-
 crawl_target = sa.Table(
     "crawl_target",
     metadata,
@@ -68,12 +55,7 @@ sa.Index(
 article_discovery = sa.Table(
     "article_discovery",
     metadata,
-    sa.Column(
-        "article_id",
-        uuid_type,
-        sa.ForeignKey("article.id", ondelete="CASCADE"),
-        nullable=False,
-    ),
+    sa.Column("article_id", uuid_type, nullable=False),
     sa.Column(
         "target_id",
         uuid_type,
@@ -81,7 +63,9 @@ article_discovery = sa.Table(
         nullable=False,
     ),
     sa.Column("discovered_at", sa.DateTime(timezone=True), nullable=False),
+    sa.Column("canonical_url", sa.Text()),
     sa.PrimaryKeyConstraint("target_id", "article_id", name="pk_article_discovery"),
+    sa.UniqueConstraint("target_id", "canonical_url", name="uq_article_discovery_target_url"),
 )
 sa.Index(
     "ix_article_discovery_target_discovered",

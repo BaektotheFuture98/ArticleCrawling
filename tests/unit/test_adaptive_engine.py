@@ -137,3 +137,23 @@ async def test_adaptive_does_not_fallback_to_browser_for_not_modified_response()
 
     assert snapshot.not_modified
     assert browser.scrape_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_adaptive_reports_missing_article_body_after_one_render_attempt() -> None:
+    url = "https://example.com/news/story"
+    shell = PageSnapshot(
+        url=url,
+        html=(
+            '<meta property="og:type" content="article"><meta property="og:title" content="Story">'
+        ),
+    )
+    http = FakeEngine(shell)
+    browser = FakeEngine(shell)
+    adaptive = AdaptiveCrawlerEngine(http=http, browser=browser)
+
+    with pytest.raises(NavigationError) as caught:
+        await adaptive.scrape(ScrapePageRequest(url=url), CrawlContext(domain="example.com"))
+
+    assert caught.value.details["reason"] == "article_body_unavailable"
+    assert browser.scrape_calls == 1

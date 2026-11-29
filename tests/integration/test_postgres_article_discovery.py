@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
 from datetime import UTC, datetime, timedelta
 
 import pytest
 import sqlalchemy as sa
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from crawling_mcp.adapters.outbound.extraction.articles import ArticleExtractorRegistry
+from crawling_mcp.adapters.outbound.persistence.iceberg import IcebergArticleRepository
 from crawling_mcp.adapters.outbound.persistence.postgres import PostgresMonitoringStore
 from crawling_mcp.application.article_collection_service import ArticleCollectionService
 from crawling_mcp.domain.articles import ArticleCandidate
@@ -23,17 +25,15 @@ def require_storage_test() -> None:
         pytest.skip("set CRAWLING_MCP_RUN_STORAGE_INTEGRATION=1")
 
 
-async def clean(engine: object) -> None:
-    async with engine.begin() as connection:  # type: ignore[union-attr]
-        await connection.execute(
-            sa.text("TRUNCATE article_discovery, crawl_run, crawl_target, article CASCADE")
-        )
+async def clean(engine: AsyncEngine) -> None:
+    async with engine.begin() as connection:
+        await connection.execute(sa.text("TRUNCATE article_discovery, crawl_run, crawl_target"))
 
 
 async def run_alembic(*arguments: str) -> None:
     process = await asyncio.create_subprocess_exec(
-        "uv",
-        "run",
+        sys.executable,
+        "-m",
         "alembic",
         *arguments,
         stdout=asyncio.subprocess.PIPE,
@@ -70,10 +70,12 @@ class Runner:
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_postgres_collection_is_idempotent_and_does_not_apply_article_edits() -> None:
+async def test_postgres_collection_is_idempotent_and_does_not_apply_article_edits(
+    iceberg_articles: IcebergArticleRepository,
+) -> None:
     require_storage_test()
     engine = create_async_engine(_DSN)
-    store = PostgresMonitoringStore(engine)
+    store = PostgresMonitoringStore(engine, iceberg_articles)
     now = datetime(2026, 8, 17, 3, 0, tzinfo=UTC)
     try:
         await clean(engine)
@@ -120,17 +122,13 @@ async def test_postgres_collection_is_idempotent_and_does_not_apply_article_edit
 
         assert first is not None and first.inserted_articles == 1
         assert second is not None and second.duplicate_articles == 1
-        async with engine.connect() as connection:
-            article_row = (
-                await connection.execute(sa.text("SELECT id, url, ar_content FROM article"))
-            ).one()
-            discovery_count = await connection.scalar(
-                sa.text("SELECT count(*) FROM article_discovery")
-            )
-        assert article_row.id.version == 7
-        assert article_row.url == "https://example.com/article"
-        assert article_row.ar_content == "원문"
-        assert discovery_count == 1
+        async with store() as uow:
+            discoveries = await uow.discoveries.list_recent(target_id=target.id)
+            assert len(discoveries) == 1
+            article = await uow.articles.get_by_id(discoveries[0].article_id)
+        assert article is not None and article.id.version == 5
+        assert article.url == "https://example.com/article"
+        assert article.content == "원문"
     finally:
         await store.close()
 
@@ -145,12 +143,24 @@ async def test_article_discovery_migration_preserves_relationship_run_and_waterm
     finally:
         await engine.dispose()
     await run_alembic("downgrade", "20260817_02")
+    created_article_table = False
     try:
         observed_at = datetime(2026, 8, 17, 2, 0, tzinfo=UTC)
         published_at = datetime(2026, 8, 17, 10, 30)
         engine = create_async_engine(_DSN)
         try:
             async with engine.begin() as connection:
+                created_article_table = not await connection.run_sync(
+                    lambda conn: sa.inspect(conn).has_table("article")
+                )
+                if created_article_table:
+                    await connection.execute(
+                        sa.text(
+                            "CREATE TABLE article (id uuid PRIMARY KEY DEFAULT uuidv7(), "
+                            "url text UNIQUE, ar_title text, ar_content text, "
+                            "published_at timestamp)"
+                        )
+                    )
                 target_id = await connection.scalar(
                     sa.text(
                         "INSERT INTO crawl_target (url, interval_seconds, crawl_mode) "
@@ -200,7 +210,8 @@ async def test_article_discovery_migration_preserves_relationship_run_and_waterm
                 discovery = (
                     await connection.execute(
                         sa.text(
-                            "SELECT target_id, article_id, discovered_at FROM article_discovery"
+                            "SELECT target_id, article_id, discovered_at, canonical_url "
+                            "FROM article_discovery"
                         )
                     )
                 ).one()
@@ -226,6 +237,7 @@ async def test_article_discovery_migration_preserves_relationship_run_and_waterm
             article_id,
             observed_at,
         )
+        assert discovery.canonical_url == "https://example.com/migrated-article"
         assert tuple(run) == (6, 2, 4)
         assert watermark == datetime(2026, 8, 17, 1, 30, tzinfo=UTC)
 
@@ -271,3 +283,10 @@ async def test_article_discovery_migration_preserves_relationship_run_and_waterm
         )
     finally:
         await run_alembic("upgrade", "head")
+        if created_article_table:
+            engine = create_async_engine(_DSN)
+            try:
+                async with engine.begin() as connection:
+                    await connection.execute(sa.text("DROP TABLE article"))
+            finally:
+                await engine.dispose()

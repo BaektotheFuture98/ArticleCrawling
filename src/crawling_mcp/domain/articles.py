@@ -21,7 +21,7 @@ class ArticleCandidate(BaseModel):
 
 
 class Article(BaseModel):
-    """The existing final ARTICLE table contract."""
+    """Canonical article content and metadata."""
 
     id: UUID
     url: str
@@ -43,7 +43,7 @@ class Article(BaseModel):
 
 
 class ArticleInsertResult(BaseModel):
-    """Result of a conflict-safe insert into the globally unique ARTICLE table."""
+    """Result of a conflict-safe insert by canonical URL."""
 
     model_config = ConfigDict(frozen=True)
 

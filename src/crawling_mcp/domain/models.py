@@ -166,6 +166,10 @@ class CrawlContext(BaseModel):
     browser_context: Any | None = None
     collect_items: bool = True
     cache_entries: dict[str, CrawlCacheEntry] = Field(default_factory=dict)
+    resolve_page: Callable[[PageSnapshot], Awaitable[PageSnapshot]] | None = Field(
+        default=None, exclude=True, repr=False
+    )
+    wait_for_article_body: bool = Field(default=False, exclude=True)
     page_handler: Callable[[PageSnapshot, list[PageItem]], Awaitable[None]] | None = Field(
         default=None, exclude=True, repr=False
     )

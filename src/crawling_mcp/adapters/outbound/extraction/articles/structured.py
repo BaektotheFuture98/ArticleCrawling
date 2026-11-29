@@ -63,7 +63,7 @@ def _is_article(value: dict[str, Any]) -> bool:
     if isinstance(article_type, str):
         return article_type in _ARTICLE_TYPES
     if isinstance(article_type, list):
-        return any(item in _ARTICLE_TYPES for item in article_type)
+        return any(isinstance(item, str) and item in _ARTICLE_TYPES for item in article_type)
     return False
 
 
@@ -94,17 +94,18 @@ class StructuredArticleExtractor:
                     return value
         return {}
 
-    async def extract_articles(self, snapshot: PageSnapshot) -> list[ArticleCandidate]:
-        soup = BeautifulSoup(snapshot.html, "lxml")
-        structured = self._json_article(soup)
-        article = soup.find("article")
+    def _title(
+        self, soup: BeautifulSoup, structured: dict[str, Any], article: Tag | None
+    ) -> str | None:
         heading = article.find("h1") if isinstance(article, Tag) else None
-
-        title = (
+        return (
             _text(structured.get("headline"))
             or self._meta(soup, property_name="og:title")
             or (_text(heading.get_text(" ", strip=True)) if isinstance(heading, Tag) else None)
         )
+
+    @staticmethod
+    def _content(structured: dict[str, Any], article: Tag | None, title: str | None) -> str | None:
         content = _text(structured.get("articleBody"))
         if content is None and isinstance(article, Tag):
             paragraphs = [
@@ -115,7 +116,25 @@ class StructuredArticleExtractor:
             content = "\n".join(paragraphs) or _text(article.get_text(" ", strip=True))
             if title and content and content.startswith(title):
                 content = content[len(title) :].strip()
+        return content
 
+    def needs_rendered_body(self, snapshot: PageSnapshot) -> bool:
+        if snapshot.not_modified or snapshot.status_code == 304:
+            return False
+        soup = BeautifulSoup(snapshot.html, "lxml")
+        structured = self._json_article(soup)
+        if not structured and self._meta(soup, property_name="og:type") != "article":
+            return False
+        article = soup.select_one("article")
+        title = self._title(soup, structured, article)
+        return not self._content(structured, article, title)
+
+    async def extract_articles(self, snapshot: PageSnapshot) -> list[ArticleCandidate]:
+        soup = BeautifulSoup(snapshot.html, "lxml")
+        structured = self._json_article(soup)
+        article = soup.select_one("article")
+        title = self._title(soup, structured, article)
+        content = self._content(structured, article, title)
         if not title or not content:
             return []
 

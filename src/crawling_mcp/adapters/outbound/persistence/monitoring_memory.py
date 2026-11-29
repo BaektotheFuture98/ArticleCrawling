@@ -31,7 +31,7 @@ class _Targets:
         self._store._targets[target.id] = target
         return target.model_copy(deep=True)
 
-    async def get(self, target_id: UUID) -> CrawlTarget | None:
+    async def get(self, target_id: UUID, *, for_update: bool = False) -> CrawlTarget | None:
         target = self._store._targets.get(target_id)
         return target.model_copy(deep=True) if target else None
 
@@ -195,6 +195,17 @@ class _Articles:
         article = next((item for item in self._store._articles.values() if item.url == url), None)
         return article.model_copy(deep=True) if article else None
 
+    async def find_metadata_by_urls(self, urls: list[str]) -> dict[str, Article]:
+        requested = set(urls)
+        return {
+            article.url: article.model_copy(update={"content": ""})
+            for article in self._store._articles.values()
+            if article.url in requested
+        }
+
+    async def close(self) -> None:
+        return None
+
     async def get_by_id(self, article_id: UUID) -> Article | None:
         article = self._store._articles.get(article_id)
         return article.model_copy(deep=True) if article else None
@@ -325,6 +336,10 @@ class InMemoryMonitoringStore:
         traceback: TracebackType | None,
     ) -> None:
         self._lock.release()
+
+    async def lock_article(self, canonical_url: str) -> None:
+        # The unit of work already holds the store lock.
+        return None
 
     async def commit(self) -> None:
         return None

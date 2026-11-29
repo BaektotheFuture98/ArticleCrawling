@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 from urllib.parse import urljoin
 
 import structlog
 from playwright.async_api import BrowserContext, Page
+from playwright.async_api import TimeoutError as PlaywrightTimeout
 
 from crawling_mcp.adapters.outbound.crawling.router import PageRouter
 from crawling_mcp.application.ports.outbound.artifacts import FailureArtifactPort
@@ -23,6 +25,8 @@ from crawling_mcp.domain.models import (
 )
 from crawling_mcp.domain.policies import LinkPolicy, normalize_url
 from crawling_mcp.domain.redaction import mask_sensitive
+
+_ARTICLE_BODY_SELECTOR = 'article p, [itemprop="articleBody"] p, .article-body p'
 
 
 class BrowserCrawlerEngine:
@@ -70,8 +74,12 @@ class BrowserCrawlerEngine:
             return {}
         return {key: value for key, value in paths.model_dump().items() if value is not None}
 
-    async def _navigate(self, page: Page, url: str, timeout_seconds: int) -> PageSnapshot:
+    async def _navigate(
+        self, page: Page, url: str, timeout_seconds: int, *, wait_for_article_body: bool = False
+    ) -> PageSnapshot:
         await self._validator.validate(url)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_seconds
         response = await page.goto(
             url, wait_until="domcontentloaded", timeout=timeout_seconds * 1000
         )
@@ -96,6 +104,11 @@ class BrowserCrawlerEngine:
                         actual_bytes=declared_size,
                         max_bytes=self._max_content_bytes,
                     )
+        if wait_for_article_body:
+            wait_ms = min(5000, int((deadline - loop.time()) * 1000))
+            if wait_ms > 0:
+                with suppress(PlaywrightTimeout):
+                    await page.wait_for_selector(_ARTICLE_BODY_SELECTOR, timeout=wait_ms)
         html = await page.content()
         encoded_size = len(html.encode("utf-8"))
         if encoded_size > self._max_content_bytes:
@@ -129,7 +142,12 @@ class BrowserCrawlerEngine:
     ) -> PageSnapshot:
         page = await browser_context.new_page()
         try:
-            return await self._navigate(page, request.url, request.request_timeout_seconds)
+            return await self._navigate(
+                page,
+                request.url,
+                request.request_timeout_seconds,
+                wait_for_article_body=context.wait_for_article_body,
+            )
         except Exception as error:
             domain_error = (
                 error

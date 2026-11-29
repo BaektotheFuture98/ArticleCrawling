@@ -44,6 +44,7 @@ class ArticleDiscoveryCreate(BaseModel):
 
     target_id: UUID
     article_id: UUID
+    canonical_url: str
     discovered_at: datetime
 
 

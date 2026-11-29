@@ -35,19 +35,34 @@ def upgrade() -> None:
     op.execute(
         sa.text(
             """
-            UPDATE crawl_target AS target
-            SET discovery_watermark_at = source.watermark
-            FROM (
-                SELECT state.target_id,
-                       COALESCE(
-                           MAX(article.published_at AT TIME ZONE 'Asia/Seoul'),
-                           MAX(state.first_seen_at)
-                       ) AS watermark
-                FROM article_crawl_state AS state
-                JOIN article ON article.id = state.article_id
-                GROUP BY state.target_id
-            ) AS source
-            WHERE target.id = source.target_id
+            DO $$
+            BEGIN
+                IF to_regclass('article') IS NOT NULL THEN
+                    UPDATE crawl_target AS target
+                    SET discovery_watermark_at = source.watermark
+                    FROM (
+                        SELECT state.target_id,
+                               COALESCE(
+                                   MAX(article.published_at AT TIME ZONE 'Asia/Seoul'),
+                                   MAX(state.first_seen_at)
+                               ) AS watermark
+                        FROM article_crawl_state AS state
+                        LEFT JOIN article ON article.id = state.article_id
+                        GROUP BY state.target_id
+                    ) AS source
+                    WHERE target.id = source.target_id;
+                ELSE
+                    UPDATE crawl_target AS target
+                    SET discovery_watermark_at = source.watermark
+                    FROM (
+                        SELECT state.target_id, MAX(state.first_seen_at) AS watermark
+                        FROM article_crawl_state AS state
+                        GROUP BY state.target_id
+                    ) AS source
+                    WHERE target.id = source.target_id;
+                END IF;
+            END
+            $$;
             """
         )
     )
@@ -115,18 +130,26 @@ def downgrade() -> None:
     op.execute(
         sa.text(
             """
-            UPDATE article_discovery AS discovery
-            SET url = article.url,
-                content_hash = md5(
-                                   COALESCE(article.ar_title, '')
-                                   || COALESCE(article.ar_content, '')
-                               )
-                               || md5(COALESCE(article.url, '')),
-                last_seen_at = discovery.discovered_at,
-                last_changed_at = discovery.discovered_at,
-                last_change_type = 'NEW'
-            FROM article
-            WHERE article.id = discovery.article_id
+            DO $$
+            BEGIN
+                IF to_regclass('article') IS NOT NULL THEN
+                    UPDATE article_discovery AS discovery
+                    SET url = article.url,
+                        content_hash = md5(
+                            COALESCE(article.ar_title, '') || COALESCE(article.ar_content, '')
+                        ) || md5(COALESCE(article.url, '')),
+                        last_seen_at = discovery.discovered_at,
+                        last_changed_at = discovery.discovered_at,
+                        last_change_type = 'NEW'
+                    FROM article
+                    WHERE article.id = discovery.article_id;
+                END IF;
+                IF EXISTS (SELECT 1 FROM article_discovery WHERE url IS NULL) THEN
+                    RAISE EXCEPTION
+                        'Cannot downgrade Iceberg discoveries without matching PostgreSQL articles';
+                END IF;
+            END
+            $$;
             """
         )
     )

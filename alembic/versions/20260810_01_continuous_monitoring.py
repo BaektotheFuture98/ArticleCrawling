@@ -1,4 +1,4 @@
-"""Add crawler state around the existing public ARTICLE table."""
+"""Add crawler target, observation, and execution state."""
 
 from __future__ import annotations
 
@@ -13,54 +13,9 @@ branch_labels = None
 depends_on = None
 
 
-def _validate_article() -> bool:
-    bind = op.get_bind()
-    inspector = sa.inspect(bind)
-    if "article" not in inspector.get_table_names():
-        raise RuntimeError("existing ARTICLE table is required; this migration does not create it")
-    columns = {column["name"]: column for column in inspector.get_columns("article")}
-    required = {
-        "id",
-        "ar_title",
-        "ar_content",
-        "reporter",
-        "publisher",
-        "url",
-        "published_at",
-    }
-    missing = required - set(columns)
-    if missing:
-        raise RuntimeError(f"existing ARTICLE table is missing columns: {sorted(missing)}")
-    if "uuidv7" not in str(columns["id"].get("default", "")).lower():
-        raise RuntimeError("existing ARTICLE.id must use database DEFAULT uuidv7()")
-    duplicate = bind.execute(
-        sa.text(
-            "SELECT url, count(*) FROM article WHERE url IS NOT NULL "
-            "GROUP BY url HAVING count(*) > 1 LIMIT 1"
-        )
-    ).first()
-    if duplicate is not None:
-        raise RuntimeError(
-            "ARTICLE contains duplicate URLs; merge or remove duplicates before migration: "
-            f"{duplicate[0]!r} ({duplicate[1]} rows)"
-        )
-    unique_index = any(
-        bool(index.get("unique")) and index.get("column_names") == ["url"]
-        for index in inspector.get_indexes("article")
-    )
-    unique_constraint = any(
-        constraint.get("column_names") == ["url"]
-        for constraint in inspector.get_unique_constraints("article")
-    )
-    return unique_index or unique_constraint
-
-
 def upgrade() -> None:
-    article_url_is_unique = _validate_article()
     uuid = postgresql.UUID(as_uuid=True)
     jsonb = postgresql.JSONB()
-    if not article_url_is_unique:
-        op.create_index("uq_article_url_monitoring", "article", ["url"], unique=True)
     op.create_table(
         "crawl_target",
         sa.Column("id", uuid, primary_key=True, server_default=sa.text("uuidv7()")),
@@ -97,12 +52,7 @@ def upgrade() -> None:
     )
     op.create_table(
         "article_crawl_state",
-        sa.Column(
-            "article_id",
-            uuid,
-            sa.ForeignKey("article.id", ondelete="CASCADE"),
-            primary_key=True,
-        ),
+        sa.Column("article_id", uuid, primary_key=True),
         sa.Column(
             "target_id",
             uuid,
@@ -154,4 +104,3 @@ def downgrade() -> None:
     op.drop_table("crawl_run")
     op.drop_table("article_crawl_state")
     op.drop_table("crawl_target")
-    op.execute(sa.text("DROP INDEX IF EXISTS uq_article_url_monitoring"))

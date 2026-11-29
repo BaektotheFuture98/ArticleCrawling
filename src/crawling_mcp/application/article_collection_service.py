@@ -14,6 +14,7 @@ from crawling_mcp.application.ports.outbound.extractor import ArticleExtractorRe
 from crawling_mcp.application.ports.outbound.monitoring import (
     CrawlRunner,
     MonitoringUnitOfWorkFactory,
+    TargetRepository,
 )
 from crawling_mcp.domain.collection import ArticleDiscoveryCreate, DiscoveryWindowPolicy
 from crawling_mcp.domain.enums import CrawlJobStatus
@@ -83,9 +84,23 @@ class ArticleCollectionService:
         lease_owner = target.lease_owner
         if lease_owner is None:
             raise ValueError("claimed target must have a lease owner")
+        lease_lost = asyncio.Event()
+
+        async def require_lease(targets: TargetRepository) -> None:
+            current = await targets.get(target.id, for_update=True)
+            if (
+                lease_lost.is_set()
+                or current is None
+                or current.lease_owner != lease_owner
+                or current.lease_expires_at is None
+                or current.lease_expires_at <= self._clock()
+            ):
+                raise LeaseLostError("target lease was lost before storing a discovery")
+
         started_at = self._clock()
         window = self._window_policy.calculate(target=target, now=started_at)
         async with self._uow_factory() as uow:
+            await require_lease(uow.targets)
             await uow.runs.fail_running(
                 target.id,
                 completed_at=started_at,
@@ -139,11 +154,14 @@ class ArticleCollectionService:
                 normalized = candidate.model_copy(update={"url": canonical})
                 try:
                     async with self._uow_factory() as uow:
+                        await require_lease(uow.targets)
+                        await uow.lock_article(canonical)
                         insertion = await uow.articles.insert_or_get(normalized)
                         await uow.discoveries.record(
                             ArticleDiscoveryCreate(
                                 target_id=target.id,
                                 article_id=insertion.article.id,
+                                canonical_url=canonical,
                                 discovered_at=self._clock(),
                             )
                         )
@@ -169,7 +187,6 @@ class ArticleCollectionService:
             window_start=window.start.isoformat(),
             window_end=window.end.isoformat(),
         )
-        lease_lost = asyncio.Event()
         heartbeat = asyncio.create_task(
             self._heartbeat_lease(
                 target_id=target.id,

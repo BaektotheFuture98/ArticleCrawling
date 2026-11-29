@@ -128,6 +128,7 @@ async def test_article_and_discovery_summary_keep_body_separate() -> None:
         assert await uow.discoveries.record(
             ArticleDiscoveryCreate(
                 article_id=article.id,
+                canonical_url=article.url,
                 target_id=target.id,
                 discovered_at=now,
             )
@@ -135,6 +136,7 @@ async def test_article_and_discovery_summary_keep_body_separate() -> None:
         assert not await uow.discoveries.record(
             ArticleDiscoveryCreate(
                 article_id=article.id,
+                canonical_url=article.url,
                 target_id=target.id,
                 discovered_at=now + timedelta(seconds=1),
             )

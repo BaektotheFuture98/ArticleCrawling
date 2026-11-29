@@ -1,7 +1,8 @@
 # Crawl MCP
 
-등록한 뉴스 사이트에서 **등록 이후 새로 발행된 기사만** 주기적으로 수집해 PostgreSQL
-`ARTICLE` 테이블에 저장하는 Python MCP 서버입니다. MCP 서버는 명령·조회 인터페이스를,
+등록한 뉴스 사이트에서 **등록 이후 새로 발행된 기사만** 주기적으로 수집해 Garage(S3)의
+Apache Iceberg 테이블에 저장하는 Python MCP 서버입니다. PostgreSQL은 수집 대상,
+발견 기록과 실행 이력을 관리합니다. MCP 서버는 명령·조회 인터페이스를,
 별도 Worker는 반복 실행을 담당합니다.
 
 메인 서버는 FastAPI REST 서버가 아니라 MCP Python SDK의 `FastMCP`로 만든 **STDIO MCP
@@ -14,9 +15,9 @@
 - `start <= published_at < end`인 기사만 수집합니다.
 - `published_at`이 없거나 timezone offset이 없는 후보는 신뢰할 수 없는 시각으로 보고
   저장하지 않습니다.
-- canonical URL이 같은 기사는 전체 target에서 하나의 `ARTICLE`만 사용합니다.
+- canonical URL이 같은 기사는 전체 target에서 Iceberg에 한 건만 저장합니다.
 - 이미 저장된 URL을 다시 보더라도 기사 본문을 수정하지 않습니다.
-- `(target_id, article_id)` 관계는 `ARTICLE_DISCOVERY`에 한 번만 기록합니다.
+- 수집 대상과 canonical URL의 관계는 `ARTICLE_DISCOVERY`에 한 번만 기록합니다.
 
 수집 구간은 다음과 같습니다.
 
@@ -42,8 +43,8 @@ Adapters Inbound                   Bootstrap
           ▼                                      ▼
 Application ── inbound/outbound ports ── Adapters Outbound
   CrawlService                         Crawlee / extraction / auth
-  ArticleCollectionService            PostgreSQL / browser / network
-  CollectionQueryService              artifacts
+  ArticleCollectionService            PostgreSQL / Iceberg / browser
+  CollectionQueryService              network / artifacts
           │
           ▼
 Domain
@@ -83,19 +84,21 @@ Bootstrap을 참조하지 않습니다. 이 규칙은 테스트에서 AST 기반
 - Python 3.12 이상
 - [uv](https://docs.astral.sh/uv/)
 - Docker Desktop 또는 호환 Docker Engine
-- Chromium을 사용하는 사이트라면 Playwright browser
+- Playwright Chromium. 기본 모드인 `auto`의 브라우저 재시도에 사용
+- 지속 기사 수집에는 Iceberg REST 카탈로그와 Garage 버킷
 
 ## 가장 빠른 로컬 실행
 
 ### 1. 의존성 설치
 
 ```bash
-uv sync
+uv sync --locked
 uv run playwright install chromium
 cp .env.example .env
 ```
 
 `.env.example`은 로컬 PostgreSQL 포트 `54329`와 `repository=postgres`가 설정돼 있습니다.
+MCP 서버나 Worker를 시작하기 전에 `.env`에 [기사 저장 설정](#기사-저장-설정)을 입력합니다.
 
 ### 2. PostgreSQL 시작 및 migration
 
@@ -134,6 +137,14 @@ docker compose down
 
 DB 데이터까지 제거하려는 경우에만 `docker compose down -v`를 사용하십시오. `-v`는
 PostgreSQL named volume을 삭제하므로 복구가 필요하면 사용하면 안 됩니다.
+
+## ChatGPT 데스크톱 / Codex 하네스
+
+ChatGPT 데스크톱의 Codex 또는 Codex CLI에서 이 저장소를 열면 [AGENTS.md](AGENTS.md)의 프로젝트 지침을 불러옵니다. 새 세션에서 `$crawl-mcp-verify`로 변경 검증을 시작할 수 있고, `$crawl-mcp-release`는 릴리스를 준비할 때 명시적으로 호출합니다.
+
+저장소를 신뢰한 뒤 CLI의 `/hooks`에서 [PreToolUse 훅](.codex/hooks.json)을 검토하고 신뢰하면, Codex 셸에서 환경 파일·인증 세션 파일의 직접 참조, 비밀값을 포함할 수 있는 Compose 설정 출력, Worker·DB 기동 명령을 차단합니다. 구성 검증에는 `docker compose config --quiet`를 사용합니다. 아래 테스트 설정의 `test-site` 단독 기동은 허용됩니다. 훅은 `git`과 `python3`가 필요하며 일반적인 셸 명령을 검사합니다. 파일 권한과 서비스 접근 제어는 실행 환경에서 관리합니다.
+
+하네스는 ClusterDoctor의 작업 지침, 검증·릴리스 스킬, 운영 명령 보호 훅 구조를 이 저장소에 맞춰 옮겼습니다. [ClusterDoctor 하네스](https://github.com/BaektotheFuture98/ClusterDoctor/tree/bac01c112c834226f79df671e05cbf541525d983/.claude)
 
 ## MCP Client 연결
 
@@ -227,7 +238,7 @@ lease를 사용하므로 Worker와 동시에 같은 target을 중복 실행하�
 `get_article`:
 
 ```json
-{"article_id": "019c..."}
+{"article_id": "2b7d8d65-b53d-5fca-8ab6-f2e9ea9eed41"}
 ```
 
 이때만 `ar_content`를 반환합니다.
@@ -256,29 +267,52 @@ lease를 사용하므로 Worker와 동시에 같은 target을 중복 실행하�
 2. 이전 Worker가 남긴 `RUNNING` 기록을 `lease_expired`로 정리합니다.
 3. target watermark, lag, overlap으로 이번 `CollectionWindow`를 계산합니다.
 4. 실행 중 lease를 주기의 약 1/3 간격으로 갱신합니다.
-5. `CrawlService`가 HTTP를 우선 사용하고 필요할 때 Playwright로 fallback합니다.
+5. 기본 `auto` 모드는 HTTP부터 시도합니다. 페이지가 JavaScript 렌더링을 요구하거나
+   기사 본문을 추출할 수 없으면 Playwright Chromium에서 해당 URL을 다시 읽습니다.
+   `http`는 HTTP만 사용하고 `browser`는 Chromium으로 시작합니다.
 6. `ArticleExtractor`가 JSON-LD, OpenGraph, semantic article에서 후보를 추출합니다.
 7. `published_at`이 윈도우 밖이거나 timezone이 없으면 건너뜁니다.
-8. URL을 정규화하고 `ARTICLE`을 conflict-safe insert합니다.
-9. `(target_id, article_id)`를 `ARTICLE_DISCOVERY`에 멱등 기록합니다.
+8. canonical URL로 잠금을 잡고 Iceberg에 처음 보는 기사를 저장합니다.
+9. `ARTICLE_DISCOVERY`에 수집 대상, 기사 ID, canonical URL과 발견 시각을 기록합니다.
 10. 현재 lease owner만 `CRAWL_RUN` 완료와 watermark 전진을 commit할 수 있습니다.
 11. 실패하면 watermark는 유지하고 exponential backoff 시각을 저장합니다.
 
 한 target의 실패는 다음 target 실행을 중단하지 않습니다. lease를 잃은 오래된 Worker는 새
 소유자의 run이나 watermark를 완료 처리할 수 없습니다.
 
+## 기사 저장 설정
+
+Iceberg REST 카탈로그는 테이블 메타데이터를 관리하고, Garage는 데이터 파일과 메타데이터 파일을 S3 버킷에 저장합니다.
+
+| `.env` 키 | 역할 |
+| --- | --- |
+| `CRAWLING_MCP_ICEBERG_CATALOG_URI` | Iceberg REST 카탈로그 주소 |
+| `CRAWLING_MCP_ICEBERG_WAREHOUSE` | REST 카탈로그의 warehouse 식별자 또는 경로 |
+| `CRAWLING_MCP_ICEBERG_TABLE` | 테이블 식별자. 예를 들어 `news.crawled_article` |
+| `CRAWLING_MCP_ICEBERG_TABLE_LOCATION` | 선택 사항. 예를 들어 `s3://warehouse/news/crawled_article` |
+| `CRAWLING_MCP_ICEBERG_S3_ENDPOINT` | Garage S3 API 주소 |
+| `CRAWLING_MCP_ICEBERG_S3_REGION` | Garage의 S3 리전 |
+| `CRAWLING_MCP_ICEBERG_S3_ACCESS_KEY_ID`, `CRAWLING_MCP_ICEBERG_S3_SECRET_ACCESS_KEY` | 해당 버킷을 사용할 Garage 자격 증명 |
+
+기존 테이블은 카탈로그에 등록된 위치를 사용합니다. `TABLE_LOCATION`을 지정하면 첫 기사
+저장 시 지정 경로에 테이블을 만들 수 있습니다. 카탈로그 namespace와 Garage 버킷은
+미리 생성합니다. 기존 테이블의 위치와 설정이 다르면 저장을 중단합니다. 테이블은
+문자열 `id`, `canonical_url`, `title`, `content`, `reporter`, `publisher`와 UTC 타임스탬프
+`published_at`을 저장합니다.
+
+Iceberg 쓰기가 성공한 뒤 PostgreSQL 발견 기록를 커밋합니다. 상태 커밋 실패로 같은 기사를 재처리할 경우 canonical URL을 기준으로 기존 기사 행을 재사용합니다.
+
 ## PostgreSQL schema
 
-- `ARTICLE`: 기존 최종 기사 계약. `id`, `ar_title`, `ar_content`, `reporter`, `publisher`,
-  `url`, `published_at`
-- `CRAWL_TARGET`: URL, 주기, crawl 옵션, retry/lease, discovery watermark/lag/overlap
-- `ARTICLE_DISCOVERY`: `(target_id, article_id)` 복합 PK와 `discovered_at`
-- `CRAWL_RUN`: status, visited/discovered/inserted/duplicate/failed counter와 실행 시각
+- `CRAWL_TARGET`은 URL, 주기, crawl 옵션, retry/lease, watermark/lag/overlap을 저장합니다.
+- `ARTICLE_DISCOVERY`는 수집 대상별 기사 ID, canonical URL, 발견 시각을 저장합니다.
+- `CRAWL_RUN`은 실행 상태, 시작·종료 시각과 방문·발견·삽입·중복·실패 건수를 저장합니다.
 
-`ARTICLE`, `CRAWL_TARGET`, `CRAWL_RUN` ID는 PostgreSQL 18의 `DEFAULT uuidv7()`가 만듭니다.
-Migration은 기존 `ARTICLE`을 생성하거나 삭제하지 않습니다. `20260817_03`은 기존
-`ARTICLE_CRAWL_STATE` 관계를 `ARTICLE_DISCOVERY`로 변환하고 이전 run counter를 보존해
-backfill합니다.
+PostgreSQL 18의 `uuidv7()`이 수집 대상과 실행 ID를 생성합니다. Iceberg 기사 ID는
+canonical URL에서 파생한 UUIDv5입니다. `20260817_03`은 이전 발견 관계와 실행 건수를
+새 스키마로 옮깁니다. `20261129_04`는 기존 PostgreSQL 기사 테이블이 있으면 발견 기록에
+URL을 채우고 기사 테이블에 대한 외래 키를 해제합니다. 이전 기사 본문을 Iceberg에서도
+조회하려면 별도 이관이 필요합니다.
 
 ## Docker 전체 실행
 
@@ -288,7 +322,8 @@ docker compose up -d
 docker compose ps
 ```
 
-Compose는 PostgreSQL → migration → MCP server/Worker 순으로 시작합니다. MCP server는
+Compose는 PostgreSQL → migration → MCP server/Worker 순으로 시작합니다. Iceberg REST
+카탈로그와 Garage는 별도로 준비하고, 컨테이너에서 접속 가능한 주소를 `.env`에 설정합니다. MCP server는
 STDIO 서비스이므로 대화형 확인이 필요하면 다음처럼 실행할 수 있습니다.
 
 ```bash
@@ -342,7 +377,8 @@ uv run mypy src/crawling_mcp
 uv run pytest
 ```
 
-PostgreSQL migration과 저장소 통합 테스트:
+전용 로컬 PostgreSQL과 SQLite 기반 Iceberg 카탈로그를 사용하는 저장소 통합 테스트입니다.
+테스트가 수집 상태 테이블을 초기화하므로 테스트 전용 DB를 사용합니다.
 
 ```bash
 docker compose up -d postgres

@@ -30,13 +30,15 @@ class CollectionQueryService:
 
     async def configure_target(self, request: ConfigureTargetRequest) -> CrawlTarget:
         values = request.model_dump(exclude={"target_id"}, exclude_none=True)
+        if "auth_profile" in request.model_fields_set:
+            values["auth_profile"] = request.auth_profile
         async with self._uow_factory() as uow:
             if request.target_id is None:
                 if request.url is None or request.interval_seconds is None:
                     raise ValueError("url and interval_seconds are required for target creation")
                 stored = await uow.targets.create(CrawlTargetCreate.model_validate(values))
             else:
-                current = await uow.targets.get(request.target_id)
+                current = await uow.targets.get(request.target_id, for_update=True)
                 if current is None:
                     raise KeyError(f"unknown crawl target: {request.target_id}")
                 payload = current.model_dump()

@@ -72,6 +72,7 @@ async def test_discovery_summary_excludes_content_and_article_detail_is_explicit
             ArticleDiscoveryCreate(
                 target_id=target.id,
                 article_id=insertion.article.id,
+                canonical_url=insertion.article.url,
                 discovered_at=now,
             )
         )

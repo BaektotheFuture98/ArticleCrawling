@@ -6,7 +6,7 @@ from crawling_mcp.adapters.outbound.persistence.memory_repository import InMemor
 from crawling_mcp.adapters.outbound.persistence.monitoring_memory import InMemoryMonitoringStore
 from crawling_mcp.adapters.outbound.persistence.postgres import PostgresMonitoringStore
 from crawling_mcp.bootstrap import build_container, build_worker_container
-from crawling_mcp.bootstrap.config import Settings
+from crawling_mcp.bootstrap.config import IcebergSettings, Settings
 
 
 def test_memory_container_wires_monitoring_services_without_changing_crawl_repository() -> None:
@@ -17,8 +17,12 @@ def test_memory_container_wires_monitoring_services_without_changing_crawl_repos
     assert container.collection_query_service is not None
 
 
-def test_postgres_container_shares_postgres_adapters_without_minio() -> None:
-    container = build_container(Settings(_env_file=None, repository="postgres"))
+def test_postgres_container_combines_postgres_state_and_iceberg_articles(
+    iceberg_settings: IcebergSettings,
+) -> None:
+    container = build_container(
+        Settings(_env_file=None, repository="postgres"), iceberg_settings=iceberg_settings
+    )
 
     assert isinstance(container.crawl_service._repository, InMemoryRepository)
     assert isinstance(container.monitoring_store, PostgresMonitoringStore)
