@@ -13,7 +13,9 @@ from crawling_mcp.adapters.article_extractors import (
 from crawling_mcp.adapters.storage.monitoring_memory import InMemoryMonitoringStore
 from crawling_mcp.application.article_persistence_service import ArticlePersistenceService
 from crawling_mcp.application.monitoring_service import LeaseLostError, MonitoringService
+from crawling_mcp.domain.articles import ArticleCandidate, ArticleObservation
 from crawling_mcp.domain.enums import CrawlJobStatus
+from crawling_mcp.domain.errors import NavigationError
 from crawling_mcp.domain.models import (
     CrawlExecution,
     CrawlRequest,
@@ -97,11 +99,14 @@ class TakeoverRunner(FakeRunner):
         store: InMemoryMonitoringStore,
         target_id: UUID,
         clock: MutableClock,
+        *,
+        not_modified: bool = False,
     ) -> None:
         super().__init__()
         self._store = store
         self._target_id = target_id
         self._clock = clock
+        self._not_modified = not_modified
 
     async def crawl_site(
         self, request: CrawlRequest, *, execution: CrawlExecution | None = None
@@ -116,6 +121,12 @@ class TakeoverRunner(FakeRunner):
                 force=True,
             )
         assert reclaimed is not None
+        if self._not_modified:
+            assert execution is not None and execution.not_modified_handler is not None
+            await execution.not_modified_handler(
+                PageSnapshot(url=request.start_url, html="", not_modified=True)
+            )
+            return CrawlResult(job_id=execution.job_id, start_url=request.start_url)
         return await super().crawl_site(request, execution=execution)
 
 
@@ -301,7 +312,8 @@ async def test_page_observation_is_persisted_before_crawl_returns() -> None:
 
 
 @pytest.mark.asyncio
-async def test_lost_lease_blocks_finalization_and_next_claim_recovers_run() -> None:
+@pytest.mark.parametrize("not_modified", [False, True])
+async def test_lost_lease_blocks_writes_and_next_claim_recovers_run(not_modified: bool) -> None:
     started_at = datetime(2026, 8, 10, 1, 0, tzinfo=UTC)
     clock = MutableClock(started_at)
     store = InMemoryMonitoringStore()
@@ -309,10 +321,19 @@ async def test_lost_lease_blocks_finalization_and_next_claim_recovers_run() -> N
         target = await uow.targets.create(
             CrawlTargetCreate(url="https://example.com/takeover", interval_seconds=60)
         )
+    persistence = ArticlePersistenceService(uow_factory=store)
+    if not_modified:
+        await persistence.persist(
+            target_id=target.id,
+            observation=ArticleObservation(
+                candidate=ArticleCandidate(url=target.url, title="Prior article", content="Body"),
+            ),
+            observed_at=started_at,
+        )
     stale_monitoring = MonitoringService(
-        crawler=TakeoverRunner(store, target.id, clock),
+        crawler=TakeoverRunner(store, target.id, clock, not_modified=not_modified),
         article_extractors=ArticleExtractorRegistry(default=StructuredArticleExtractor()),
-        article_persistence=ArticlePersistenceService(uow_factory=store),
+        article_persistence=persistence,
         uow_factory=store,
         clock=clock,
         lease_seconds=1,
@@ -325,10 +346,18 @@ async def test_lost_lease_blocks_finalization_and_next_claim_recovers_run() -> N
     async with store() as uow:
         after_takeover = await uow.targets.get(target.id)
         stale_runs = await uow.runs.latest(target_id=target.id)
+        stale_article = await uow.articles.find_by_url(target.url)
+        stale_state = await uow.states.find_by_url(target.id, target.url)
     assert after_takeover is not None
     assert after_takeover.lease_owner == "replacement-worker"
     assert after_takeover.failure_count == 0
     assert stale_runs[0].status is CrawlJobStatus.RUNNING
+    if not_modified:
+        assert stale_article is not None and stale_article.title == "Prior article"
+        assert stale_state is not None and stale_state.last_seen_at == started_at
+    else:
+        assert stale_article is None
+        assert stale_state is None
 
     clock.value += timedelta(seconds=61)
     recovered = await service(store, FakeRunner(), clock()).run_target(target.id, force=True)
@@ -341,6 +370,40 @@ async def test_lost_lease_blocks_finalization_and_next_claim_recovers_run() -> N
         CrawlJobStatus.FAILED,
     ]
     assert runs[1].error == "lease_expired"
+
+
+@pytest.mark.asyncio
+async def test_target_retries_when_every_page_fails() -> None:
+    class FailedPagesRunner(FakeRunner):
+        async def crawl_site(
+            self, request: CrawlRequest, *, execution: CrawlExecution | None = None
+        ) -> CrawlResult:
+            assert execution is not None
+            return CrawlResult(
+                job_id=execution.job_id,
+                start_url=request.start_url,
+                visited_pages=2,
+                failed_pages=2,
+            )
+
+    now = datetime(2026, 8, 10, 1, 0, tzinfo=UTC)
+    store = InMemoryMonitoringStore()
+    async with store() as uow:
+        target = await uow.targets.create(
+            CrawlTargetCreate(url="https://example.com/a", interval_seconds=600)
+        )
+
+    with pytest.raises(NavigationError) as failure:
+        await service(store, FailedPagesRunner(), now).run_target(target.id, force=True)
+
+    assert failure.value.details["reason"] == "all_pages_failed"
+    async with store() as uow:
+        updated = await uow.targets.get(target.id)
+        (run,) = await uow.runs.latest(target_id=target.id)
+    assert updated is not None and updated.next_retry_at == now + timedelta(seconds=30)
+    assert updated.last_crawled_at is None
+    assert run.status is CrawlJobStatus.FAILED
+    assert run.visited_pages == run.failed_pages == 2
 
 
 @pytest.mark.asyncio

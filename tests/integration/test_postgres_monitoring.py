@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
 import pytest
 import sqlalchemy as sa
@@ -12,6 +13,7 @@ from crawling_mcp.adapters.article_extractors import (
     ArticleExtractorRegistry,
     StructuredArticleExtractor,
 )
+from crawling_mcp.adapters.storage.iceberg import IcebergArticleRepository
 from crawling_mcp.adapters.storage.postgres import PostgresMonitoringStore
 from crawling_mcp.application.article_persistence_service import ArticlePersistenceService
 from crawling_mcp.application.monitoring_service import MonitoringService
@@ -26,7 +28,10 @@ from crawling_mcp.domain.models import (
 )
 from crawling_mcp.domain.monitoring import CrawlRunCreate, CrawlTargetCreate
 
-_DSN = "postgresql+asyncpg://crawler:crawler@127.0.0.1:54329/crawling"
+_DSN = os.getenv(
+    "CRAWLING_MCP_TEST_POSTGRES_DSN",
+    "postgresql+asyncpg://crawler:crawler@127.0.0.1:54329/crawling",
+)
 
 
 def require_storage_test() -> None:
@@ -37,7 +42,7 @@ def require_storage_test() -> None:
 async def clean(engine: object) -> None:
     async with engine.begin() as connection:  # type: ignore[union-attr]
         await connection.execute(
-            sa.text("TRUNCATE article_crawl_state, crawl_run, crawl_target, article CASCADE")
+            sa.text("TRUNCATE article_crawl_state, crawl_run, crawl_target CASCADE")
         )
 
 
@@ -47,6 +52,7 @@ async def run_alembic(*arguments: str) -> None:
         "run",
         "alembic",
         *arguments,
+        env={**os.environ, "CRAWLING_MCP_POSTGRES_DSN": _DSN},
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
@@ -56,10 +62,12 @@ async def run_alembic(*arguments: str) -> None:
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_postgres_article_persistence_uses_one_uuidv7_article_row() -> None:
+async def test_postgres_observations_reference_one_iceberg_article(
+    iceberg_articles: IcebergArticleRepository,
+) -> None:
     require_storage_test()
     engine = create_async_engine(_DSN)
-    store = PostgresMonitoringStore(engine)
+    store = PostgresMonitoringStore(engine, iceberg_articles)
     try:
         await clean(engine)
         async with store() as uow:
@@ -101,16 +109,10 @@ async def test_postgres_article_persistence_uses_one_uuidv7_article_row() -> Non
             ChangeType.UNCHANGED,
             ChangeType.UPDATED,
         ]
-        assert new.article_id.version == 7
+        assert new.article_id == unchanged.article_id == updated.article_id
         assert target.id.version == 7
-        async with engine.connect() as connection:
-            row = (
-                await connection.execute(
-                    sa.text("SELECT count(*) AS count, max(ar_content) AS body FROM article")
-                )
-            ).one()
-        assert row.count == 1
-        assert row.body == "수정 본문"
+        article = await iceberg_articles.find_by_url(first.url)
+        assert article is not None and article.content == "수정 본문"
     finally:
         await store.close()
 
@@ -137,10 +139,12 @@ class Runner:
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_postgres_monitoring_service_records_article_state_and_run() -> None:
+async def test_postgres_monitoring_service_records_article_state_and_run(
+    iceberg_articles: IcebergArticleRepository,
+) -> None:
     require_storage_test()
     engine = create_async_engine(_DSN)
-    store = PostgresMonitoringStore(engine)
+    store = PostgresMonitoringStore(engine, iceberg_articles)
     try:
         await clean(engine)
         async with store() as uow:
@@ -172,10 +176,12 @@ async def test_postgres_monitoring_service_records_article_state_and_run() -> No
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_concurrent_targets_share_article_but_keep_independent_state() -> None:
+async def test_concurrent_targets_share_article_but_keep_independent_state(
+    iceberg_articles: IcebergArticleRepository,
+) -> None:
     require_storage_test()
     engine = create_async_engine(_DSN)
-    store = PostgresMonitoringStore(engine)
+    store = PostgresMonitoringStore(engine, iceberg_articles)
     try:
         await clean(engine)
         async with store() as uow:
@@ -211,7 +217,6 @@ async def test_concurrent_targets_share_article_but_keep_independent_state() -> 
         assert first.change_type is ChangeType.NEW
         assert second.change_type is ChangeType.NEW
         async with engine.connect() as connection:
-            article_count = await connection.scalar(sa.text("SELECT count(*) FROM article"))
             state_rows = (
                 await connection.execute(
                     sa.text(
@@ -221,7 +226,8 @@ async def test_concurrent_targets_share_article_but_keep_independent_state() -> 
                     {"article_id": first.article_id},
                 )
             ).all()
-        assert article_count == 1
+        article = await iceberg_articles.find_by_url(candidate.url)
+        assert article is not None and article.id == first.article_id
         assert {row.target_id for row in state_rows} == {first_target.id, second_target.id}
         assert {row.etag for row in state_rows} == {'"a"', '"b"'}
     finally:
@@ -230,10 +236,12 @@ async def test_concurrent_targets_share_article_but_keep_independent_state() -> 
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_postgres_lease_fencing_and_stale_run_recovery() -> None:
+async def test_postgres_lease_fencing_and_stale_run_recovery(
+    iceberg_articles: IcebergArticleRepository,
+) -> None:
     require_storage_test()
     engine = create_async_engine(_DSN)
-    store = PostgresMonitoringStore(engine)
+    store = PostgresMonitoringStore(engine, iceberg_articles)
     try:
         await clean(engine)
         started_at = datetime(2026, 8, 10, tzinfo=UTC)
@@ -255,6 +263,18 @@ async def test_postgres_lease_fencing_and_stale_run_recovery() -> None:
         assert first is not None
 
         reclaimed_at = started_at + timedelta(seconds=31)
+        async with store() as writing_uow:
+            locked = await writing_uow.targets.get(target.id, for_update=True)
+            assert locked is not None and locked.lease_owner == "worker-a"
+            async with store() as claiming_uow:
+                blocked = await claiming_uow.targets.claim(
+                    target.id,
+                    now=reclaimed_at,
+                    lease_owner="worker-b",
+                    lease_seconds=30,
+                    force=True,
+                )
+            assert blocked is None
         async with store() as uow:
             second = await uow.targets.claim(
                 target.id,
@@ -333,13 +353,7 @@ async def test_target_scoped_state_migration_preserves_existing_row() -> None:
                     ),
                     {"url": "https://example.com/migrated-target"},
                 )
-                article_id = await connection.scalar(
-                    sa.text(
-                        "INSERT INTO article (ar_title, ar_content, url) "
-                        "VALUES ('기존 기사', '기존 본문', :url) RETURNING id"
-                    ),
-                    {"url": "https://example.com/migrated-article"},
-                )
+                article_id = uuid4()
                 await connection.execute(
                     sa.text(
                         "INSERT INTO article_crawl_state "
@@ -385,7 +399,7 @@ async def test_target_scoped_state_migration_preserves_existing_row() -> None:
         primary_key, unique_constraints = constraints
         assert preserved.target_id == target_id
         assert preserved.article_id == article_id
-        assert preserved.etag == '"before-migration"'
+        assert preserved.etag is None
         assert primary_key["constrained_columns"] == ["target_id", "article_id"]
         assert any(
             constraint["column_names"] == ["target_id", "url"] for constraint in unique_constraints

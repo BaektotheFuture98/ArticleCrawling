@@ -13,6 +13,8 @@ dependencies = [
   "httpx>=0.28,<1",
   "mcp>=1.28.1,<2",
   "playwright>=1.61,<2",
+  "pyarrow>=20,<25",
+  "pyiceberg>=0.10,<1",
   "pydantic>=2.13.4,<3",
   "pydantic-settings>=2.10,<3",
   "pyyaml>=6.0.2,<7",
@@ -65,4 +67,8 @@ packages = ["crawling_mcp"]
 
 [[tool.mypy.overrides]]
 module = ["crawlee.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["pyarrow", "pyarrow.*"]
 ignore_missing_imports = true

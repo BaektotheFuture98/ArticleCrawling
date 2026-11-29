@@ -30,7 +30,10 @@ async def test_configure_target_creates_and_updates_only_supplied_fields() -> No
     service = MonitoringQueryService(uow_factory=store, monitoring=Runner())
     created = await service.configure_target(
         ConfigureTargetRequest(
-            url="https://example.com", interval_seconds=60, crawl_mode=CrawlMode.HTTP
+            url="https://example.com",
+            interval_seconds=60,
+            crawl_mode=CrawlMode.HTTP,
+            auth_profile="reader",
         )
     )
 
@@ -42,6 +45,12 @@ async def test_configure_target_creates_and_updates_only_supplied_fields() -> No
     assert updated.crawl_mode is CrawlMode.HTTP
     assert updated.enabled is False
     assert updated.interval_seconds == 120
+    assert updated.auth_profile == "reader"
+
+    cleared = await service.configure_target(
+        ConfigureTargetRequest(target_id=created.id, auth_profile=None)
+    )
+    assert cleared.auth_profile is None
 
 
 @pytest.mark.asyncio

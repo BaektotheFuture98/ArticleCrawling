@@ -24,7 +24,7 @@ class ArticleCandidate(BaseModel):
 
 
 class Article(BaseModel):
-    """The existing final ARTICLE table contract."""
+    """Canonical article content and metadata."""
 
     id: UUID
     url: str
@@ -61,7 +61,7 @@ class ArticleCrawlState(BaseModel):
 
 
 class ArticleCrawlStateCreate(BaseModel):
-    """Initial crawl state for a DB-owned article identity."""
+    """Initial crawl state for a canonical article identity."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -94,7 +94,7 @@ class ArticlePersistenceResult(BaseModel):
 
 
 class ArticleChangeSummary(BaseModel):
-    """Bounded Hermes-facing change record that intentionally excludes content."""
+    """Bounded article change summary with metadata."""
 
     article_id: UUID
     target_id: UUID

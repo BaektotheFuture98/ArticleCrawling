@@ -52,8 +52,10 @@ class PostgresTargetRepository:
         row = (await self._session.execute(statement)).mappings().one()
         return target_from_row(row)
 
-    async def get(self, target_id: UUID) -> CrawlTarget | None:
+    async def get(self, target_id: UUID, *, for_update: bool = False) -> CrawlTarget | None:
         statement = sa.select(crawl_target).where(crawl_target.c.id == target_id)
+        if for_update:
+            statement = statement.with_for_update()
         row = (await self._session.execute(statement)).mappings().one_or_none()
         return target_from_row(row) if row is not None else None
 

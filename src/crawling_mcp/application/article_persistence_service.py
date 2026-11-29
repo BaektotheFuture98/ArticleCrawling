@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from uuid import UUID
 
@@ -12,11 +13,11 @@ from crawling_mcp.domain.articles import (
 )
 from crawling_mcp.domain.change_detector import ArticleChangeDetector
 from crawling_mcp.domain.enums import ChangeType
-from crawling_mcp.ports.monitoring import MonitoringUnitOfWorkFactory
+from crawling_mcp.ports.monitoring import MonitoringUnitOfWorkFactory, TargetRepository
 
 
 class ArticlePersistenceService:
-    """Atomically keep ARTICLE current and crawler state separate."""
+    """Store the article before committing its crawler state."""
 
     def __init__(
         self,
@@ -34,9 +35,13 @@ class ArticlePersistenceService:
         target_id: UUID,
         observation: ArticleObservation,
         observed_at: datetime,
+        require_lease: Callable[[TargetRepository], Awaitable[None]] | None = None,
     ) -> ArticlePersistenceResult:
         candidate = self._detector.canonicalize(observation.candidate)
         async with self._uow_factory() as uow:
+            if require_lease is not None:
+                await require_lease(uow.targets)
+            await uow.lock_article(candidate.url)
             article = await uow.articles.insert_or_get(candidate)
             state = await uow.states.find_by_url(target_id, candidate.url)
             detection = self._detector.detect(state, candidate)
@@ -72,6 +77,7 @@ class ArticlePersistenceService:
                 )
             else:
                 updates: dict[str, object] = {
+                    "article_id": article.id,
                     "last_seen_at": observed_at,
                     "etag": observation.etag or state.etag,
                     "last_modified": observation.last_modified or state.last_modified,

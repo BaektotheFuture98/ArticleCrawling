@@ -26,7 +26,7 @@ Hermes -> MCP query/command tools -> MonitoringQueryService -> PostgreSQL
 Crawler Worker -> MonitoringService -> CrawlService -> Adaptive Engine
                                       -> HTTP / shared Playwright
                -> ArticleExtractor -> ArticleCandidate
-               -> ArticlePersistenceService -> ARTICLE + crawler state
+               -> ArticlePersistenceService -> Iceberg (Garage) + PostgreSQL crawler state
 ```
 
 반복 가능한 수집·비교·저장은 Python 코드에서 수행하고, Hermes는 변경이 발생한 뒤 분석·요약·판단이 필요할 때만 호출합니다.
@@ -52,7 +52,7 @@ src/crawling_mcp/
 └── test_site.py      # 개발 전용 로그인 사이트
 ```
 
-최종 기사는 기존 PostgreSQL `ARTICLE`에만 저장하고, target/state/run은 별도 테이블에 저장합니다. `PageItem`은 범용 DTO이며 기사 필드를 포함하지 않습니다. FileRepository는 기존 수동 크롤링 호환성을 위해 유지하지만 Worker는 범용 CrawlResult 저장을 끄므로 기사 본문이 JSON에 중복되지 않습니다.
+최종 기사는 Garage의 Iceberg 테이블에 저장하고, PostgreSQL에는 수집 타깃·관찰 상태·실행 이력을 저장합니다. Worker는 범용 CrawlResult 파일 저장을 끕니다.
 
 ## 로컬 설치와 실행
 
@@ -65,6 +65,8 @@ cp .env.example .env
 uv run alembic upgrade head
 uv run python -m crawling_mcp
 ```
+
+`alembic upgrade head`는 PostgreSQL에 수집 상태 테이블을 준비합니다. 서버나 Worker를 시작하기 전에 실제 Iceberg 접속 값을 설정합니다.
 
 Worker는 별도 프로세스로 실행합니다.
 
@@ -84,6 +86,14 @@ uv run python -m crawling_mcp.test_site
 
 개발 계정은 `test-user` / `test-password`입니다. 이 값은 로컬 테스트 전용이며 운영 계정으로 사용하면 안 됩니다.
 
+## ChatGPT 데스크톱 / Codex 하네스
+
+ChatGPT 데스크톱의 Codex 또는 Codex CLI에서 이 저장소를 열면 [AGENTS.md](AGENTS.md)의 프로젝트 지침을 불러옵니다. 새 세션에서 `$crawl-mcp-verify`로 변경 검증을 시작할 수 있고, `$crawl-mcp-release`는 릴리스를 준비할 때 명시적으로 호출합니다.
+
+저장소를 신뢰한 뒤 CLI의 `/hooks`에서 [PreToolUse 훅](.codex/hooks.json)을 검토하고 신뢰하면, Codex 셸에서 환경 파일·인증 세션 파일의 직접 참조, 비밀값을 포함할 수 있는 Compose 설정 출력, Worker·DB 기동 명령을 차단합니다. 구성 검증에는 `docker compose config --quiet`를 사용합니다. 아래 테스트 설정의 `test-site` 단독 기동은 허용됩니다. 훅은 `git`과 `python3`가 필요하며 일반적인 셸 명령을 검사합니다. 파일 권한과 서비스 접근 제어는 실행 환경에서 관리합니다.
+
+하네스는 ClusterDoctor의 작업 지침, 검증·릴리스 스킬, 운영 명령 보호 훅 구조를 이 저장소에 맞춰 옮겼습니다. [ClusterDoctor 하네스](https://github.com/BaektotheFuture98/ClusterDoctor/tree/bac01c112c834226f79df671e05cbf541525d983/.claude)
+
 ## Docker 실행
 
 `.env`를 만든 후 다음을 실행합니다.
@@ -93,7 +103,7 @@ cp .env.example .env
 docker compose up -d
 ```
 
-기본 Compose는 개발용 PostgreSQL 18, 기존 ARTICLE 계약을 만드는 초기화 SQL, Alembic migration, MCP Server, Crawler Worker를 순서대로 시작합니다. 운영에서는 기존 PostgreSQL의 `DATABASE_URL` 또는 `CRAWLING_MCP_POSTGRES_DSN`을 사용합니다. Alembic migration 자체는 ARTICLE을 생성·삭제하지 않으며 MinIO도 사용하지 않습니다.
+기본 Compose는 개발용 PostgreSQL 18, Alembic migration, MCP Server, Crawler Worker를 시작합니다. Garage와 Iceberg REST 카탈로그는 각 배포 환경에서 제공하며, 컨테이너에서 접근 가능한 주소를 `.env`에 설정합니다. 운영 PostgreSQL은 `DATABASE_URL` 또는 `CRAWLING_MCP_POSTGRES_DSN`으로 지정할 수 있습니다.
 
 기본 Compose는 사설망 접근을 차단하며 테스트 사이트를 시작하지 않습니다. 로컬 Docker 인증 예제는 명시적인 test override와 profile로 실행합니다.
 
@@ -101,6 +111,8 @@ docker compose up -d
 docker compose -f docker-compose.yml -f docker-compose.test.yml --profile test up -d test-site
 docker compose -f docker-compose.yml -f docker-compose.test.yml --profile test run --rm -T mcp-server
 ```
+
+`mcp-server`는 마이그레이션 서비스에 의존합니다. Codex 보호 훅을 사용 중이면 두 번째 명령은 개발용 DB를 확인한 뒤 직접 터미널에서 실행합니다.
 
 test override는 private-network 허용과 domain allowlist를 `test-site` 하나로 함께 제한합니다. 인터넷 대상 운영 배포에서는 기본 `CRAWLING_MCP_ALLOW_PRIVATE_NETWORKS=false`를 유지하십시오. 인증, 결과, 실패, 스크린샷 디렉터리는 각각 별도 named volume입니다. 이미지는 비-root `crawling` 사용자로 실행됩니다.
 
@@ -180,7 +192,7 @@ MCP에는 기존 수동 크롤링 Tool과 지속 크롤링용 고수준 Tool이 
 
 ### `configure_crawl_target`
 
-target ID 없이 호출하면 생성하고, ID가 있으면 전달한 필드만 수정합니다.
+target ID 없이 호출하면 생성하고, ID가 있으면 전달한 필드만 수정합니다. 기존 인증 프로필을 해제하려면 `"auth_profile": null`을 전달합니다. 필드를 생략하면 기존 값을 유지합니다.
 
 ```json
 {
@@ -237,25 +249,42 @@ Hermes가 실제 분석 대상으로 선택한 단일 ARTICLE의 `ar_content`를
 
 1. Worker가 `FOR UPDATE SKIP LOCKED`로 due target을 한 건씩 실행 직전에 claim하고, 실행 중 lease를 주기의 1/3 간격으로 갱신합니다.
 2. MonitoringService가 `ARTICLE_CRAWL_STATE`의 ETag/Last-Modified와 알려진 URL을 준비합니다.
-3. 기존 CrawlService가 HTTP 우선, 필요한 경우에만 Browser fallback으로 수집합니다.
+3. 기본 `auto` 모드는 HTTP를 우선 사용합니다. 기사 상세 페이지에 제목이나 기사 메타데이터만 있고 본문이 없으면 해당 페이지를 Chromium으로 한 번 다시 읽습니다. 렌더링 후에도 본문이 없으면 실패로 기록합니다. HTTP 크롤러는 이번 실행에서 발견한 링크를 우선 방문하고, 남은 페이지 한도에서 기존 URL을 재검증합니다.
 4. HTTP 304는 parsing, extractor, hash, Browser fallback을 모두 생략합니다.
 5. ArticleExtractor가 각 페이지 콜백에서 JSON-LD → OpenGraph → semantic article 순서로 `ArticleCandidate`를 만들고 즉시 저장합니다. 모니터링 경로는 전체 페이지 본문이나 `CrawlResult.items`를 메모리에 누적하지 않습니다.
 6. 제목·본문·기자·발행사·작성시간·canonical URL을 정규화하고 SHA-256으로 비교합니다.
-7. canonical URL이 같은 기사는 target과 무관하게 하나의 ARTICLE을 재사용합니다. NEW는 동시 실행에도 멱등 INSERT, UPDATED는 ARTICLE UPDATE, UNCHANGED는 ARTICLE을 수정하지 않습니다.
+7. canonical URL을 기준으로 Iceberg에 기사를 한 건 저장합니다. 같은 PostgreSQL을 사용하는 Worker는 canonical URL별 잠금으로 동시에 같은 기사를 쓰는 일을 막습니다.
 8. 모든 관찰은 target별 `(target_id, article_id)` `ARTICLE_CRAWL_STATE`의 last seen/validator를 독립적으로 갱신합니다.
-9. 현재 lease owner만 target과 `CRAWL_RUN`을 완료할 수 있습니다. Worker가 중단돼 남은 RUNNING 기록은 다음 claim에서 `lease_expired` 실패로 복구합니다.
-10. 성공 시 다음 실행시간을, 실패 시 retry/backoff를 저장합니다.
+9. 현재 lease owner만 기사와 관찰 상태를 저장하고 target과 `CRAWL_RUN`을 완료할 수 있습니다. Worker가 중단돼 남은 RUNNING 기록은 다음 claim에서 `lease_expired` 실패로 복구합니다.
+10. 성공 시 다음 실행시간을, 실패 시 retry/backoff를 저장합니다. 성공한 페이지 없이 모든 페이지 처리가 실패한 실행에도 retry/backoff가 적용됩니다.
 
 한 target의 timeout이나 오류는 다른 target 실행을 중단하지 않습니다. lease가 만료되거나 다른 Worker에 넘어간 오래된 실행은 새 소유자의 상태를 덮어쓸 수 없습니다. Worker 종료 시 SIGINT/SIGTERM을 받아 현재 polling loop를 정리하고 Browser/PostgreSQL lifecycle을 닫습니다.
 
-## PostgreSQL schema
+## 기사 저장 설정
 
-- `ARTICLE`: 기존 계약 그대로 `id`, `ar_title`, `ar_content`, `reporter`, `publisher`, `url`, `published_at`
+Iceberg REST 카탈로그는 테이블 메타데이터를 관리하고, Garage는 데이터 파일과 메타데이터 파일을 S3 버킷에 저장합니다.
+
+| `.env` 키 | 역할 |
+| --- | --- |
+| `CRAWLING_MCP_ICEBERG_CATALOG_URI` | Iceberg REST 카탈로그 주소 |
+| `CRAWLING_MCP_ICEBERG_WAREHOUSE` | REST 카탈로그의 warehouse 식별자 또는 경로 |
+| `CRAWLING_MCP_ICEBERG_TABLE` | 테이블 식별자. 예를 들어 `news.crawled_article` |
+| `CRAWLING_MCP_ICEBERG_TABLE_LOCATION` | 선택 사항. 예를 들어 `s3://warehouse/news/crawled_article` |
+| `CRAWLING_MCP_ICEBERG_S3_ENDPOINT` | Garage S3 API 주소 |
+| `CRAWLING_MCP_ICEBERG_S3_REGION` | Garage의 S3 리전 |
+| `CRAWLING_MCP_ICEBERG_S3_ACCESS_KEY_ID`, `CRAWLING_MCP_ICEBERG_S3_SECRET_ACCESS_KEY` | 해당 버킷을 사용할 Garage 자격 증명 |
+
+기존 테이블은 카탈로그에 등록된 위치를 사용합니다. 경로를 지정했을 때 테이블이 없으면, 이미 준비한 namespace와 Garage 버킷에 첫 기사 저장 시 생성합니다. 기존 테이블의 위치와 설정이 다르면 저장을 중단합니다. 테이블 계약은 문자열 `id`, `canonical_url`, `title`, `content`, `reporter`, `publisher`와 UTC 타임스탬프 `published_at`입니다.
+
+Iceberg 쓰기가 성공한 뒤 PostgreSQL 관찰 상태를 커밋합니다. 상태 커밋 실패로 같은 기사를 재처리할 경우 canonical URL을 기준으로 기존 기사 행을 재사용합니다.
+
+## PostgreSQL 수집 상태
+
 - `CRAWL_TARGET`: URL, interval, enabled, mode/auth/crawl 옵션, 실행·retry·lease 상태
 - `ARTICLE_CRAWL_STATE`: `(target_id, article_id)` 복합 기본 키, target별 canonical URL·content hash·HTTP validator·first/last seen·마지막 의미 있는 변경
 - `CRAWL_RUN`: target별 실행 상태와 visited/new/updated/unchanged/failed 집계
 
-ARTICLE, target, run ID는 PostgreSQL 18 `DEFAULT uuidv7()`가 생성합니다. Adapter INSERT는 ID를 전달하지 않고 `RETURNING`으로 결과만 받습니다. Migration은 기존 ARTICLE의 컬럼/default를 검증하고 중복 URL이 있으면 삭제하지 않은 채 해결 방법을 알리는 오류로 중단합니다. ARTICLE에 crawler 전용 컬럼을 추가하지 않으며 snapshot/history/raw article 테이블도 만들지 않습니다.
+타깃과 실행 ID는 PostgreSQL 18의 `uuidv7()`으로 생성합니다. 새 Iceberg 기사의 ID는 canonical URL로 생성합니다. 기존 환경을 마이그레이션할 때 PostgreSQL `article` 데이터는 보존됩니다. 기존 HTTP 검증자는 초기화해 이후 수집에서 Iceberg에 아직 없는 기사도 응답 본문을 다시 받을 수 있게 합니다.
 
 `DELETED`는 첫 버전에서 저장하지 않습니다. bounded crawl이나 부분 실패로 방문하지 못한 페이지를 실제 삭제로 오판할 수 있기 때문입니다.
 
@@ -279,7 +308,7 @@ ARTICLE, target, run ID는 PostgreSQL 18 `DEFAULT uuidv7()`가 생성합니다. 
 - `TargetRepository.claim_due`: scheduler producer 또는 dispatcher로 이동
 - lease 컬럼: queue visibility timeout과 기존 heartbeat/fencing 계약을 결합
 - `MonitoringService`: 기존 target-scoped idempotency와 lease owner 계약을 유지
-- `MonitoringUnitOfWork`: outbox table을 추가해 ARTICLE/state commit과 Kafka publish를 원자화
+- PostgreSQL의 수집 상태와 메시지 발행을 연결할 때는 outbox를 고려합니다.
 
 CrawlerEngine, CrawlService, ArticleExtractor, ArticlePersistenceService, MCP query adapter는 분산 Worker 전환 시 변경하지 않습니다.
 

@@ -5,10 +5,13 @@ import json
 import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 from crawling_mcp.domain.articles import ArticleCandidate, ArticleCrawlState
 from crawling_mcp.domain.enums import ChangeType
 from crawling_mcp.domain.policies import normalize_url
+
+_SEOUL = ZoneInfo("Asia/Seoul")
 
 
 def _text(value: str | None) -> str:
@@ -18,8 +21,6 @@ def _text(value: str | None) -> str:
 def _timestamp(value: datetime | None) -> str:
     if value is None:
         return ""
-    if value.tzinfo is None:
-        return value.isoformat(timespec="seconds")
     return value.astimezone(UTC).isoformat(timespec="seconds")
 
 
@@ -34,6 +35,11 @@ class ArticleChangeDetector:
     """Canonicalize extracted article data and compare its stable fingerprint."""
 
     def canonicalize(self, candidate: ArticleCandidate) -> ArticleCandidate:
+        published_at = candidate.published_at
+        if published_at is not None:
+            if published_at.tzinfo is None:
+                published_at = published_at.replace(tzinfo=_SEOUL)
+            published_at = published_at.astimezone(UTC)
         return candidate.model_copy(
             update={
                 "url": normalize_url(candidate.url, remove_tracking=True),
@@ -41,6 +47,7 @@ class ArticleChangeDetector:
                 "content": _text(candidate.content),
                 "reporter": _text(candidate.reporter) or None,
                 "publisher": _text(candidate.publisher) or None,
+                "published_at": published_at,
             }
         )
 

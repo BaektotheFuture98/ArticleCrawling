@@ -9,14 +9,17 @@ from crawling_mcp.adapters.crawlee.router import PageRouter
 from crawling_mcp.adapters.extractors.example import ExampleExtractor
 from crawling_mcp.adapters.extractors.generic import GenericExtractor
 from crawling_mcp.adapters.extractors.registry import ExtractorRegistry
+from crawling_mcp.bootstrap import build_container
 from crawling_mcp.domain.models import (
     CrawlCacheEntry,
     CrawlContext,
+    CrawlExecution,
     CrawlRequest,
     PageItem,
     PageSnapshot,
     ScrapePageRequest,
 )
+from crawling_mcp.infrastructure.config import Settings
 from crawling_mcp.infrastructure.security import UrlSecurityValidator
 
 
@@ -25,6 +28,69 @@ def make_engine() -> HttpCrawlerEngine:
     extractors = ExtractorRegistry(default=GenericExtractor())
     extractors.register("127.0.0.1", ExampleExtractor())
     return HttpCrawlerEngine(validator=validator, extractors=extractors, router=PageRouter())
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("mode", "expected_bodies"), [("auto", 1), ("http", 0)])
+async def test_dynamic_article_body_is_retried_only_in_auto_mode(
+    test_site_url: str, mode: str, expected_bodies: int
+) -> None:
+    container = build_container(
+        Settings(_env_file=None, repository="memory", allow_private_networks=True)
+    )
+    bodies: list[str] = []
+
+    async def observe(snapshot: PageSnapshot, items: list[PageItem]) -> None:
+        extractor = container.article_extractor_registry.get("127.0.0.1")
+        bodies.extend(article.content for article in await extractor.extract_articles(snapshot))
+
+    await container.start()
+    try:
+        result = await container.crawl_service.crawl_site(
+            CrawlRequest(
+                start_url=f"{test_site_url}/test-site/dynamic-news",
+                crawl_mode=mode,
+                max_pages=2,
+                max_depth=1,
+                request_delay_seconds=0,
+            ),
+            execution=CrawlExecution(
+                persist_result=False, collect_items=False, page_handler=observe
+            ),
+        )
+    finally:
+        await container.close()
+
+    assert result.succeeded_pages == 2
+    assert result.failed_pages == 0
+    assert bodies == ["The full story becomes visible after rendering."] * expected_bodies
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_auto_counts_article_as_failed_when_rendering_cannot_supply_body(
+    test_site_url: str,
+) -> None:
+    container = build_container(
+        Settings(_env_file=None, repository="memory", allow_private_networks=True)
+    )
+    await container.start()
+    try:
+        result = await container.crawl_service.crawl_site(
+            CrawlRequest(
+                start_url=f"{test_site_url}/test-site/dynamic-news/story?render_body=false",
+                max_pages=1,
+                request_delay_seconds=0,
+            ),
+            execution=CrawlExecution(persist_result=False, collect_items=False),
+        )
+    finally:
+        await container.close()
+
+    assert result.visited_pages == result.failed_pages == 1
+    assert result.succeeded_pages == 0
+    assert result.failures[0].details["reason"] == "article_body_unavailable"
 
 
 @pytest.mark.integration
@@ -86,6 +152,34 @@ async def test_http_crawl_respects_max_pages(test_site_url: str) -> None:
     )
 
     assert len(result.items) == 1
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize("max_pages", [2, 5])
+async def test_http_crawl_prioritizes_discovery_over_cached_pages(
+    test_site_url: str, max_pages: int
+) -> None:
+    cached_url = f"{test_site_url}/test-site/cacheable"
+    result = await make_engine().crawl(
+        CrawlRequest(
+            start_url=f"{test_site_url}/test-site/many-links",
+            crawl_mode="http",
+            max_pages=max_pages,
+            max_depth=1,
+            respect_robots_txt=False,
+            request_delay_seconds=0,
+        ),
+        CrawlContext(
+            domain="127.0.0.1",
+            cache_entries={cached_url: CrawlCacheEntry(url=cached_url, depth=1)},
+        ),
+    )
+
+    urls = {item.url for item in result.items}
+    assert f"{test_site_url}/test-site/login?item=1" in urls
+    assert (cached_url in urls) == (max_pages == 5)
+    assert result.visited_pages == max_pages
 
 
 @pytest.mark.integration

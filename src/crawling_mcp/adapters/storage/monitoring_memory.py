@@ -28,7 +28,8 @@ class _Targets:
         self._store._targets[target.id] = target
         return target.model_copy(deep=True)
 
-    async def get(self, target_id: UUID) -> CrawlTarget | None:
+    async def get(self, target_id: UUID, *, for_update: bool = False) -> CrawlTarget | None:
+        # The in-memory unit of work locks the whole store.
         target = self._store._targets.get(target_id)
         return target.model_copy(deep=True) if target else None
 
@@ -186,6 +187,17 @@ class _Articles:
         article = next((item for item in self._store._articles.values() if item.url == url), None)
         return article.model_copy(deep=True) if article else None
 
+    async def find_metadata_by_urls(self, urls: list[str]) -> dict[str, Article]:
+        requested = set(urls)
+        return {
+            article.url: article.model_copy(update={"content": ""})
+            for article in self._store._articles.values()
+            if article.url in requested
+        }
+
+    async def close(self) -> None:
+        return None
+
     async def get_by_id(self, article_id: UUID) -> Article | None:
         article = self._store._articles.get(article_id)
         return article.model_copy(deep=True) if article else None
@@ -234,6 +246,9 @@ class _States:
         return state.model_copy(deep=True)
 
     async def save(self, state: ArticleCrawlState) -> ArticleCrawlState:
+        current = await self.find_by_url(state.target_id, state.url)
+        if current is not None and current.article_id != state.article_id:
+            self._store._states.pop((current.target_id, current.article_id))
         self._store._states[(state.target_id, state.article_id)] = state.model_copy(deep=True)
         return state.model_copy(deep=True)
 
@@ -341,6 +356,10 @@ class InMemoryMonitoringStore:
         self._lock.release()
 
     async def commit(self) -> None:
+        return None
+
+    async def lock_article(self, canonical_url: str) -> None:
+        # Entering the unit of work already acquired the lock.
         return None
 
     async def close(self) -> None:

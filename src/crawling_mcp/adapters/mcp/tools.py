@@ -6,6 +6,7 @@ from uuid import UUID
 import structlog
 from mcp.server.fastmcp import FastMCP
 from pydantic import ValidationError
+from pydantic.experimental.missing_sentinel import MISSING
 
 from crawling_mcp.domain.articles import Article, ArticleChangeSummary
 from crawling_mcp.domain.enums import CrawlMode
@@ -29,6 +30,8 @@ from crawling_mcp.domain.monitoring import (
     MonitoringRunResult,
 )
 from crawling_mcp.infrastructure.logging import mask_sensitive
+
+_OMITTED_AUTH_PROFILE = cast(str | None, MISSING)
 
 
 class McpApplication(Protocol):
@@ -210,24 +213,25 @@ def register_tools(server: FastMCP, application: McpApplication) -> None:
         interval_seconds: int | None = None,
         enabled: bool | None = None,
         crawl_mode: str | None = None,
-        auth_profile: str | None = None,
+        auth_profile: str | None = _OMITTED_AUTH_PROFILE,
         max_pages: int | None = None,
         max_depth: int | None = None,
     ) -> dict[str, Any]:
         """Create or update one persistent target through a single high-level command."""
         try:
-            request = ConfigureTargetRequest.model_validate(
-                {
-                    "target_id": target_id,
-                    "url": url,
-                    "interval_seconds": interval_seconds,
-                    "enabled": enabled,
-                    "crawl_mode": crawl_mode,
-                    "auth_profile": auth_profile,
-                    "max_pages": max_pages,
-                    "max_depth": max_depth,
-                }
-            )
+            arguments = {
+                "target_id": target_id,
+                "url": url,
+                "interval_seconds": interval_seconds,
+                "enabled": enabled,
+                "crawl_mode": crawl_mode,
+                "max_pages": max_pages,
+                "max_depth": max_depth,
+            }
+            arguments = {name: value for name, value in arguments.items() if value is not None}
+            if auth_profile is not _OMITTED_AUTH_PROFILE:
+                arguments["auth_profile"] = auth_profile
+            request = ConfigureTargetRequest.model_validate(arguments)
             return (await application.configure_crawl_target(request)).model_dump(mode="json")
         except ValidationError as error:
             return _validation_payload(error)

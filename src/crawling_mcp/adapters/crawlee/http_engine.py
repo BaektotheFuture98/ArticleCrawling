@@ -15,7 +15,7 @@ from crawlee.proxy_configuration import ProxyConfiguration
 from crawlee.storages import RequestQueue
 
 from crawling_mcp.adapters.crawlee.router import PageRouter
-from crawling_mcp.domain.enums import ErrorCode, PageType
+from crawling_mcp.domain.enums import PageType
 from crawling_mcp.domain.errors import CrawlError, NavigationError
 from crawling_mcp.domain.models import (
     CrawlContext,
@@ -223,6 +223,18 @@ class HttpCrawlerEngine:
             ),
         )
 
+        def record_failure(url: str, error: CrawlError) -> None:
+            result.failures.append(
+                CrawlFailure(
+                    url=url,
+                    error_code=error.code,
+                    message=error.message,
+                    details=error.details,
+                )
+            )
+            result.visited_pages += 1
+            result.failed_pages += 1
+
         async def handle(crawling_context: BeautifulSoupCrawlingContext) -> None:
             depth_value = crawling_context.request.user_data.get("depth", 0)
             depth = int(depth_value) if isinstance(depth_value, int | str) else 0
@@ -239,6 +251,13 @@ class HttpCrawlerEngine:
                 result.succeeded_pages += 1
                 return
             snapshot.page_type = self._router.classify(snapshot, domain=context.domain)
+            link_source = snapshot
+            if context.resolve_page is not None:
+                try:
+                    snapshot = await context.resolve_page(snapshot)
+                except CrawlError as error:
+                    record_failure(link_source.url, error)
+                    return
             items = await extractor.extract(snapshot)
             if context.page_handler is not None:
                 try:
@@ -253,7 +272,7 @@ class HttpCrawlerEngine:
             if request.request_delay_seconds:
                 await asyncio.sleep(request.request_delay_seconds)
             queued: list[Request] = []
-            for link in self._router.links(snapshot, domain=context.domain):
+            for link in self._router.links(link_source, domain=context.domain):
                 try:
                     normalized = normalize_url(
                         link, remove_tracking=request.remove_tracking_parameters
@@ -307,49 +326,56 @@ class HttpCrawlerEngine:
             crawling_context: BeautifulSoupCrawlingContext | BasicCrawlingContext,
             error: Exception,
         ) -> None:
-            result.failures.append(
-                CrawlFailure(
-                    url=crawling_context.request.url,
-                    error_code=ErrorCode.NAVIGATION_ERROR,
-                    message="페이지에 접속하지 못했습니다.",
-                    details={"error_type": type(error).__name__},
-                )
+            record_failure(
+                crawling_context.request.url, NavigationError(error_type=type(error).__name__)
             )
-            result.visited_pages += 1
-            result.failed_pages += 1
 
-        seeds: list[Request] = [
-            self._request(
-                request.start_url,
-                label=PageType.START.value,
-                depth=0,
-                context=context,
-            )
-        ]
-        for cached in context.cache_entries.values():
-            if cached.url == request.start_url or len(seeds) >= request.max_pages:
-                continue
-            if not policy.allows(cached.url, depth=cached.depth):
-                continue
-            seen.add(
-                normalize_url(
-                    cached.url,
-                    remove_tracking=request.remove_tracking_parameters,
-                )
-            )
-            label = self._router.classify(
-                PageSnapshot(url=cached.url, html=""), domain=context.domain
-            ).value
-            seeds.append(
-                self._request(
-                    cached.url,
-                    label=label,
-                    depth=cached.depth,
-                    context=context,
-                )
-            )
         try:
-            await crawler.run(seeds)
+            await crawler.run(
+                [
+                    self._request(
+                        request.start_url, label=PageType.START.value, depth=0, context=context
+                    )
+                ]
+            )
+            task = asyncio.current_task()
+            if task is not None and task.cancelling():
+                raise asyncio.CancelledError
+            if callback_errors:
+                raise callback_errors[0]
+
+            # Revisit cached pages only after the current crawl frontier has been drained.
+            # Requests discovered above already use their cached validators.
+            cached_requests: list[Request] = []
+            for cached in context.cache_entries.values():
+                if len(seen) >= request.max_pages:
+                    break
+                try:
+                    normalized = normalize_url(
+                        cached.url, remove_tracking=request.remove_tracking_parameters
+                    )
+                    if normalized in seen or not policy.allows(normalized, depth=cached.depth):
+                        continue
+                    await self._validator.validate(normalized)
+                    if (
+                        request.respect_robots_txt
+                        and self._robots is not None
+                        and not await self._robots.allowed(normalized)
+                    ):
+                        continue
+                except CrawlError:
+                    continue
+                seen.add(normalized)
+                label = self._router.classify(
+                    PageSnapshot(url=normalized, html=""), domain=context.domain
+                ).value
+                cached_requests.append(
+                    self._request(normalized, label=label, depth=cached.depth, context=context)
+                )
+            if cached_requests:
+                await crawler.run(cached_requests, purge_request_queue=False)
+                if task is not None and task.cancelling():
+                    raise asyncio.CancelledError
         finally:
             await request_queue.drop()
         if callback_errors:

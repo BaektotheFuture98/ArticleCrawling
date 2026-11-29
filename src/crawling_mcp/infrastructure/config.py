@@ -2,9 +2,41 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class IcebergSettings(BaseSettings):
+    """REST catalog and Garage S3 settings for the article table."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="CRAWLING_MCP_ICEBERG_", env_file=".env", extra="ignore", env_ignore_empty=True
+    )
+
+    catalog_uri: AnyHttpUrl
+    warehouse: str = Field(min_length=1)
+    table: str = Field(pattern=r"^[\w-]+(?:\.[\w-]+)+$")
+    table_location: str | None = None
+    s3_endpoint: AnyHttpUrl
+    s3_region: str = Field(min_length=1)
+    s3_access_key_id: SecretStr
+    s3_secret_access_key: SecretStr
+
+    @field_validator("table_location")
+    @classmethod
+    def validate_table_location(cls, value: str | None) -> str | None:
+        if value is not None:
+            location = urlsplit(value)
+            if (
+                location.scheme != "s3"
+                or not location.netloc
+                or location.query
+                or location.fragment
+            ):
+                raise ValueError("Iceberg table location must be an s3://bucket/path URI")
+        return value
 
 
 class Settings(BaseSettings):

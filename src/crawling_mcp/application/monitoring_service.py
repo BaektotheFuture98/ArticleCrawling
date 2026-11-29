@@ -13,6 +13,7 @@ import structlog
 from crawling_mcp.application.article_persistence_service import ArticlePersistenceService
 from crawling_mcp.domain.articles import ArticleObservation
 from crawling_mcp.domain.enums import ChangeType, CrawlJobStatus
+from crawling_mcp.domain.errors import NavigationError
 from crawling_mcp.domain.models import (
     CrawlCacheEntry,
     CrawlExecution,
@@ -28,10 +29,10 @@ from crawling_mcp.domain.monitoring import (
 )
 from crawling_mcp.domain.policies import normalize_url
 from crawling_mcp.ports.extractor import ArticleExtractorResolver
-from crawling_mcp.ports.monitoring import CrawlRunner, MonitoringUnitOfWorkFactory
+from crawling_mcp.ports.monitoring import CrawlRunner, MonitoringUnitOfWorkFactory, TargetRepository
 
 
-class LeaseLostError(RuntimeError):
+class LeaseLostError(NavigationError):
     """Raised when a worker no longer owns the target it was processing."""
 
 
@@ -87,8 +88,24 @@ class MonitoringService:
         lease_owner = target.lease_owner
         if lease_owner is None:
             raise ValueError("claimed target must have a lease owner")
-        now = self._clock()
+        lease_lost = asyncio.Event()
+
+        async def require_lease(targets: TargetRepository) -> None:
+            if lease_lost.is_set():
+                raise LeaseLostError(reason="target_lease_lost")
+            current = await targets.get(target.id, for_update=True)
+            if (
+                lease_lost.is_set()
+                or current is None
+                or current.lease_owner != lease_owner
+                or current.lease_expires_at is None
+                or current.lease_expires_at <= self._clock()
+            ):
+                raise LeaseLostError(reason="target_lease_lost")
+
         async with self._uow_factory() as uow:
+            await require_lease(uow.targets)
+            now = self._clock()
             await uow.runs.fail_running(
                 target.id,
                 completed_at=now,
@@ -147,6 +164,7 @@ class MonitoringService:
                             last_modified=snapshot.headers.get("last-modified"),
                         ),
                         observed_at=self._clock(),
+                        require_lease=require_lease,
                     )
                 except Exception:
                     await release(canonical)
@@ -160,6 +178,7 @@ class MonitoringService:
                 return
             try:
                 async with self._uow_factory() as uow:
+                    await require_lease(uow.targets)
                     state = await uow.states.find_by_url(target.id, url)
                     if state is None:
                         await release(url)
@@ -205,7 +224,6 @@ class MonitoringService:
             url=target.url,
             crawl_mode=target.crawl_mode.value,
         )
-        lease_lost = asyncio.Event()
         heartbeat = asyncio.create_task(
             self._heartbeat_lease(
                 target_id=target.id,
@@ -214,6 +232,8 @@ class MonitoringService:
                 lease_lost=lease_lost,
             )
         )
+        crawl_result = None
+        failed_pages = 0
         try:
             crawl_result = await self._crawler.crawl_site(
                 target.to_crawl_request(), execution=execution
@@ -222,6 +242,8 @@ class MonitoringService:
                 raise LeaseLostError("target lease was lost during crawling")
             completed_at = self._clock()
             failed_pages = crawl_result.failed_pages + extraction_failures
+            if failed_pages and crawl_result.succeeded_pages <= extraction_failures:
+                raise NavigationError(job_id=run.id, reason="all_pages_failed")
             completed = run.model_copy(
                 update={
                     "status": CrawlJobStatus.COMPLETED,
@@ -275,6 +297,8 @@ class MonitoringService:
                 run,
                 error,
                 lease_owner=lease_owner,
+                visited_pages=crawl_result.visited_pages if crawl_result is not None else 0,
+                failed_pages=max(1, failed_pages),
             )
             self._log.error(
                 "crawl_target_failed",
@@ -298,6 +322,8 @@ class MonitoringService:
         error: Exception,
         *,
         lease_owner: str,
+        visited_pages: int,
+        failed_pages: int,
     ) -> None:
         failed_at = self._clock()
         failed_target = target.model_copy(update={"failure_count": target.failure_count + 1})
@@ -318,7 +344,8 @@ class MonitoringService:
                     run.model_copy(
                         update={
                             "status": CrawlJobStatus.FAILED,
-                            "failed_pages": 1,
+                            "visited_pages": visited_pages,
+                            "failed_pages": failed_pages,
                             "completed_at": failed_at,
                             "error": type(error).__name__,
                         }
