@@ -35,7 +35,6 @@ async def choose_usable_locator[LocatorT: LocatorCandidate](
 class ExampleLoginAdapter:
     """Form-login adapter for the local development test site."""
 
-    name = "form_login"
     profile_name = "example_login"
 
     def __init__(self, base_url: str, *, login_variant: str | None = None) -> None:

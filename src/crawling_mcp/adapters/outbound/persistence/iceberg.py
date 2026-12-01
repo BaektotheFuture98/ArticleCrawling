@@ -113,10 +113,6 @@ class IcebergArticleRepository:
             raise ValueError("multiple articles match an Iceberg article identity")
         return rows[0] if rows else None
 
-    async def find_by_url(self, url: str) -> Article | None:
-        predicate = EqualTo(term=_CANONICAL_URL, value=literal(url))
-        return await self._run(lambda: self._first(self._read(predicate)))
-
     async def find_metadata_by_urls(self, urls: list[str]) -> dict[str, Article]:
         if not urls:
             return {}
@@ -135,45 +131,37 @@ class IcebergArticleRepository:
         row["canonical_url"] = article.url
         return row
 
-    def _upsert(
-        self, candidate: ArticleCandidate, *, article_id: UUID | None = None
-    ) -> ArticleInsertResult:
+    def _insert_or_get(self, candidate: ArticleCandidate) -> ArticleInsertResult:
         predicate = EqualTo(term=_CANONICAL_URL, value=literal(candidate.url))
         for attempt in range(3):
             table = self._load_table(create=True)
             found = self._first(self._scan(table, predicate))
-            if found is not None and article_id is None:
+            if found is not None:
                 return ArticleInsertResult(article=found, inserted=False)
-            if found is not None and found.id != article_id:
-                raise ValueError("Iceberg article identity changed before update")
             article = Article(
-                id=article_id or uuid5(NAMESPACE_URL, candidate.url),
+                id=uuid5(NAMESPACE_URL, candidate.url),
                 **candidate.model_dump(),
             )
             try:
                 outcome = table.upsert(
                     pa.Table.from_pylist([self._arrow_row(article)], schema=_ARTICLE_SCHEMA),
                     join_cols=["canonical_url"],
-                    when_matched_update_all=article_id is not None,
+                    when_matched_update_all=False,
                 )
             except CommitFailedException:
                 if attempt == 2:
                     raise
                 continue
-            if article_id is None and not outcome.rows_inserted:
+            if not outcome.rows_inserted:
                 existing = self._first(self._read(predicate))
                 if existing is None:
                     raise ValueError("Iceberg article conflict could not be resolved")
                 return ArticleInsertResult(article=existing, inserted=False)
-            return ArticleInsertResult(article=article, inserted=bool(outcome.rows_inserted))
+            return ArticleInsertResult(article=article, inserted=True)
         raise AssertionError("Iceberg write retry exhausted without an outcome")
 
     async def insert_or_get(self, candidate: ArticleCandidate) -> ArticleInsertResult:
-        return await self._run(lambda: self._upsert(candidate))
-
-    async def update(self, article_id: UUID, candidate: ArticleCandidate) -> Article:
-        result = await self._run(lambda: self._upsert(candidate, article_id=article_id))
-        return result.article
+        return await self._run(lambda: self._insert_or_get(candidate))
 
     async def close(self) -> None:
         if "_catalog" in vars(self):

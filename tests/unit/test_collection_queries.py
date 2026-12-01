@@ -77,7 +77,7 @@ async def test_discovery_summary_excludes_content_and_article_detail_is_explicit
             )
         )
         run = await uow.runs.create(CrawlRunCreate(target_id=target.id, started_at=now))
-        await uow.runs.save(
+        assert await uow.runs.save_terminal(
             CrawlRun(
                 id=run.id,
                 target_id=target.id,

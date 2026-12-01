@@ -1,12 +1,8 @@
-# Crawl MCP
+# ArticleCrawling
 
-등록한 뉴스 사이트에서 **등록 이후 새로 발행된 기사만** 주기적으로 수집해 Garage(S3)의
-Apache Iceberg 테이블에 저장하는 Python MCP 서버입니다. PostgreSQL은 수집 대상,
-발견 기록과 실행 이력을 관리합니다. MCP 서버는 명령·조회 인터페이스를,
-별도 Worker는 반복 실행을 담당합니다.
-
-메인 서버는 FastAPI REST 서버가 아니라 MCP Python SDK의 `FastMCP`로 만든 **STDIO MCP
-서버**입니다. FastAPI는 로컬 인증 통합 테스트용 `test_site`에만 사용합니다.
+등록된 언론사 섹션에서 새로 발행된 기사를 수집해 Garage(S3)의 Iceberg 테이블에 저장합니다.
+PostgreSQL은 수집 대상, 발견 기록과 실행 이력을 관리합니다. `crawlctl`로 수집 대상을
+등록하고 배치를 실행하거나, Worker를 상시 실행해 주기적으로 수집할 수 있습니다.
 
 ## 수집 계약
 
@@ -38,7 +34,7 @@ overlap 구간을 다시 읽어도 중복 행은 생기지 않습니다. waterma
 
 ```text
 Adapters Inbound                   Bootstrap
-  FastMCP / Worker                    composition, config, logging
+  crawlctl / Worker                    composition, config, logging
           │                                      │
           ▼                                      ▼
 Application ── inbound/outbound ports ── Adapters Outbound
@@ -62,7 +58,7 @@ src/crawling_mcp/
 │       └── outbound/
 ├── adapters/
 │   ├── inbound/
-│   │   ├── mcp/
+│   │   ├── cli.py
 │   │   └── worker/
 │   └── outbound/
 │       ├── authentication/
@@ -98,7 +94,7 @@ cp .env.example .env
 ```
 
 `.env.example`은 로컬 PostgreSQL 포트 `54329`와 `repository=postgres`가 설정돼 있습니다.
-MCP 서버나 Worker를 시작하기 전에 `.env`에 [기사 저장 설정](#기사-저장-설정)을 입력합니다.
+CLI나 Worker를 실행하기 전에 `.env`에 [기사 저장 설정](#기사-저장-설정)을 입력합니다.
 
 ### 2. PostgreSQL 시작 및 migration
 
@@ -107,159 +103,79 @@ docker compose up -d postgres
 uv run alembic upgrade head
 ```
 
-### 3. MCP 서버 시작
+### 3. 수집 대상 등록 및 실행
 
 ```bash
-uv run python -m crawling_mcp
+uv run crawlctl add https://news.example.com/economy --interval 300
+uv run crawlctl run-due
 ```
 
-서버는 STDIO를 MCP protocol 전용으로 사용하고 로그는 stderr로 출력합니다. 일반적인
-HTTP URL에 `curl`을 보내는 방식으로 호출하지 않습니다.
+계속 실행하려면 `uv run article-crawling-worker`를 실행합니다. Worker와 일회 실행은
+등록된 대상의 실행 시각과 lease를 공유합니다.
 
-### 4. Worker 시작
+### 4. 종료
 
-새 터미널에서 실행합니다.
-
-```bash
-uv run python -m crawling_mcp.worker
-```
-
-Worker가 due target을 claim하고 주기적으로 실행합니다. Worker는 MCP 서버를 다시 호출하지
-않고 동일한 Application use case를 직접 실행합니다.
-
-### 5. 종료
-
-MCP 서버와 Worker를 `Ctrl-C`로 종료한 뒤 PostgreSQL도 내립니다.
+Worker를 `Ctrl-C`로 종료한 뒤 로컬 PostgreSQL도 내립니다.
 
 ```bash
 docker compose down
 ```
 
-DB 데이터까지 제거하려는 경우에만 `docker compose down -v`를 사용하십시오. `-v`는
-PostgreSQL named volume을 삭제하므로 복구가 필요하면 사용하면 안 됩니다.
+DB 데이터까지 제거하는 경우에만 `docker compose down -v`를 사용합니다.
 
 ## ChatGPT 데스크톱 / Codex 하네스
 
-ChatGPT 데스크톱의 Codex 또는 Codex CLI에서 이 저장소를 열면 [AGENTS.md](AGENTS.md)의 프로젝트 지침을 불러옵니다. 새 세션에서 `$crawl-mcp-verify`로 변경 검증을 시작할 수 있고, `$crawl-mcp-release`는 릴리스를 준비할 때 명시적으로 호출합니다.
+ChatGPT 데스크톱의 Codex 또는 Codex CLI에서 이 저장소를 열면 [AGENTS.md](AGENTS.md)의 프로젝트 지침을 불러옵니다. 새 세션에서 `$article-crawling-verify`로 변경 검증을 시작할 수 있고, 릴리스는 `$release`로 명시적으로 호출합니다. Codex CLI에서는 `/skills`에서 `release`를 선택할 수도 있습니다.
 
-저장소를 신뢰한 뒤 CLI의 `/hooks`에서 [PreToolUse 훅](.codex/hooks.json)을 검토하고 신뢰하면, Codex 셸에서 환경 파일·인증 세션 파일의 직접 참조, 비밀값을 포함할 수 있는 Compose 설정 출력, Worker·DB 기동 명령을 차단합니다. 구성 검증에는 `docker compose config --quiet`를 사용합니다. 아래 테스트 설정의 `test-site` 단독 기동은 허용됩니다. 훅은 `git`과 `python3`가 필요하며 일반적인 셸 명령을 검사합니다. 파일 권한과 서비스 접근 제어는 실행 환경에서 관리합니다.
+수집 구간과 lease는 [Application 작업 지침](src/crawling_mcp/application/AGENTS.md)에서,
+HTTP·Chromium과 Iceberg·PostgreSQL은 [Outbound 작업 지침](src/crawling_mcp/adapters/outbound/AGENTS.md)에서 확인합니다.
+
+신뢰한 프로젝트에서 CLI의 `/hooks`를 열어 [PreToolUse 훅](.codex/hooks.json)의 변경된 정의를
+검토하고 신뢰하면 훅이 활성화됩니다. 훅은 일반적인 셸 명령에서 환경·인증 세션 파일의 직접
+참조, 비밀값을 포함할 수 있는 Compose 설정 출력, 수집 실행과 Alembic DB 변경을 차단합니다.
+구성은 `docker compose config --quiet`로 확인하고 로컬 `test-site`는 단독으로 시작할 수 있습니다.
+훅은 `git`과 `python3`를 사용합니다. 파일 권한과 서비스 접근 제어는 실행 환경에서 관리합니다.
 
 하네스는 ClusterDoctor의 작업 지침, 검증·릴리스 스킬, 운영 명령 보호 훅 구조를 이 저장소에 맞춰 옮겼습니다. [ClusterDoctor 하네스](https://github.com/BaektotheFuture98/ClusterDoctor/tree/bac01c112c834226f79df671e05cbf541525d983/.claude)
 
-## MCP Client 연결
+## 사용 예
 
-Codex나 Claude Desktop 같은 STDIO MCP Client에는 프로젝트 절대 경로를 설정합니다.
+언론사별로 섹션 목록 URL을 하나씩 등록합니다. 한 URL이 한 수집 대상입니다.
+등록한 목록을 탐색하면서 기사 URL을 찾고 발행 시각과 본문을 추출합니다.
 
-```json
-{
-  "mcpServers": {
-    "crawl-mcp": {
-      "command": "uv",
-      "args": [
-        "--directory",
-        "/absolute/path/python-crawling-mcp",
-        "run",
-        "python",
-        "-m",
-        "crawling_mcp"
-      ]
-    }
-  }
-}
+```bash
+uv run crawlctl add https://news.example.com/economy --interval 300 --mode auto
+uv run crawlctl targets
 ```
 
-PostgreSQL과 migration은 서버 연결 전에 준비돼 있어야 합니다. 자동 수집까지 필요하면
-Worker도 별도로 실행해야 합니다.
+여러 섹션은 UTF-8 텍스트 파일에 한 줄에 URL 하나씩 적고 한 번에 등록할 수 있습니다.
+빈 줄과 `#`로 시작하는 줄은 건너뜁니다. 가져오기를 반복하면 URL이 같은 대상은 기존
+설정과 실행 상태를 그대로 사용합니다. 파일은 등록할 때만 읽고, Worker와 배치는
+PostgreSQL에 등록된 대상을 조회합니다.
 
-## 사용 예: 뉴스 사이트 target 등록
-
-아래는 `https://www.donga.com/news`를 예로 든 요청입니다. 실제 수집 권한, robots.txt,
-사이트 이용약관을 먼저 확인해야 합니다. 사이트 HTML이나 JSON-LD에 timezone offset을
-포함한 유효한 발행 시각이 없으면 해당 후보는 저장되지 않습니다.
-
-### 1. target 생성
-
-`configure_crawl_target`:
-
-```json
-{
-  "url": "https://www.donga.com/news",
-  "interval_seconds": 300,
-  "enabled": true,
-  "crawl_mode": "auto",
-  "max_pages": 20,
-  "max_depth": 2,
-  "discovery_lag_seconds": 30,
-  "discovery_overlap_seconds": 300
-}
+```text
+https://news.example.com/politics
+https://news.example.com/economy
+https://news.example.com/world
 ```
 
-응답의 `id`가 이후 요청에서 사용하는 **target_id**입니다. PostgreSQL이 생성하는 UUIDv7이며
-기사 ID가 아닙니다. 잊어버렸다면 `list_crawl_targets`로 다시 확인할 수 있습니다.
-
-### 2. 즉시 한 번 실행
-
-`run_crawl_target`:
-
-```json
-{"target_id": "019c..."}
+```bash
+uv run crawlctl import sections.txt --interval 300
+uv run crawlctl update TARGET_UUID --interval 600
+uv run crawlctl run TARGET_UUID
+uv run crawlctl status --target-id TARGET_UUID
+uv run crawlctl recent --target-id TARGET_UUID --limit 20
+uv run crawlctl article ARTICLE_UUID
 ```
 
-응답 예시:
+`TARGET_UUID`와 `ARTICLE_UUID`에는 조회 결과의 ID를 입력합니다. `recent`는 제목,
+URL, 발행사, 발행·발견 시각과 식별자를 반환합니다. 전체 본문은 `article`에서 조회합니다.
+명령 결과는 stdout의 JSON으로, 실행 로그는 stderr로 출력합니다.
 
-```json
-{
-  "target_id": "019c...",
-  "crawl_run_id": "019c...",
-  "visited_pages": 12,
-  "discovered_articles": 3,
-  "inserted_articles": 2,
-  "duplicate_articles": 1,
-  "failed_pages": 0
-}
-```
-
-항상 `discovered_articles = inserted_articles + duplicate_articles`입니다. 수동 실행도 target
-lease를 사용하므로 Worker와 동시에 같은 target을 중복 실행하지 않습니다.
-
-### 3. 최근 발견 기사 조회
-
-`get_recent_articles`:
-
-```json
-{"target_id": "019c...", "limit": 20}
-```
-
-이 응답은 `article_id`, URL, 제목, 발행사, `published_at`, `discovered_at`만 반환하며 본문은
-포함하지 않습니다.
-
-### 4. 선택한 기사 본문 조회
-
-`get_article`:
-
-```json
-{"article_id": "2b7d8d65-b53d-5fca-8ab6-f2e9ea9eed41"}
-```
-
-이때만 `ar_content`를 반환합니다.
-
-## MCP tools
-
-### 범용 수집
-
-- `scrape_page`: 페이지 한 건 수집
-- `crawl_site`: 제한된 깊이와 페이지 수로 사이트 탐색
-- `validate_session`: 저장된 인증 session 검사
-- `list_supported_sites`: 등록된 인증/추출 Adapter 메타데이터 조회
-
-### 신규 기사 수집
-
-- `configure_crawl_target`: target 생성 또는 일부 설정 변경
-- `list_crawl_targets`: target ID, 설정, schedule, watermark 조회
-- `run_crawl_target`: target 즉시 실행
-- `get_crawl_status`: 최근 실행 및 discovery counter 조회
-- `get_recent_articles`: 최근 target/article 발견 관계 조회
-- `get_article`: 선택한 기사 한 건의 전체 본문 조회
+cron 같은 외부 스케줄러에서는 `uv run crawlctl run-due`를 반복 실행합니다. 한 번에
+`CRAWLING_MCP_WORKER_BATCH_SIZE` 범위의 수집 대상을 처리하고 종료합니다. 결과에는
+완료된 대상이 들어가고 실패한 대상은 `crawlctl status`와 로그에서 확인할 수 있습니다.
+기존 환경변수 접두사 `CRAWLING_MCP_`는 설치와 배포 설정 호환성을 위해 유지합니다.
 
 ## 동작 과정
 
@@ -300,7 +216,7 @@ Iceberg REST 카탈로그는 테이블 메타데이터를 관리하고, Garage�
 문자열 `id`, `canonical_url`, `title`, `content`, `reporter`, `publisher`와 UTC 타임스탬프
 `published_at`을 저장합니다.
 
-Iceberg 쓰기가 성공한 뒤 PostgreSQL 발견 기록를 커밋합니다. 상태 커밋 실패로 같은 기사를 재처리할 경우 canonical URL을 기준으로 기존 기사 행을 재사용합니다.
+Iceberg 쓰기가 성공한 뒤 PostgreSQL 발견 기록을 커밋합니다. 상태 커밋 실패로 같은 기사를 재처리할 경우 canonical URL을 기준으로 기존 기사 행을 재사용합니다.
 
 ## PostgreSQL schema
 
@@ -322,13 +238,8 @@ docker compose up -d
 docker compose ps
 ```
 
-Compose는 PostgreSQL → migration → MCP server/Worker 순으로 시작합니다. Iceberg REST
-카탈로그와 Garage는 별도로 준비하고, 컨테이너에서 접속 가능한 주소를 `.env`에 설정합니다. MCP server는
-STDIO 서비스이므로 대화형 확인이 필요하면 다음처럼 실행할 수 있습니다.
-
-```bash
-docker compose run --rm -T mcp-server
-```
+Compose는 PostgreSQL, 마이그레이션, Worker 순서로 시작합니다. Iceberg REST 카탈로그와
+Garage는 별도로 준비하고, 컨테이너에서 접속 가능한 주소를 `.env`에 설정합니다.
 
 개발용 인증 test site는 명시적인 test profile에서만 시작합니다.
 
@@ -356,7 +267,7 @@ EXAMPLE_USERNAME=reader
 EXAMPLE_PASSWORD=replace-me
 ```
 
-사용자명이나 비밀번호를 MCP 요청으로 전달하지 마십시오. storage state는 지정된 auth root
+`--auth-profile`에는 프로필 이름을 전달합니다. storage state는 지정된 auth root
 아래 JSON만 허용하며 path traversal을 거부합니다.
 
 ## 새 사이트 Adapter 추가
@@ -366,7 +277,7 @@ EXAMPLE_PASSWORD=replace-me
 `bootstrap/composition.py`의 registry에 exact domain으로 등록합니다. 로그인 사이트라면
 `adapters/outbound/authentication/`에 `AuthenticationAdapter`도 추가합니다.
 
-Application use case나 MCP Adapter에 사이트별 selector를 넣지 않습니다.
+Application use case나 CLI에 사이트별 selector를 넣지 않습니다.
 
 ## 테스트와 품질 검사
 

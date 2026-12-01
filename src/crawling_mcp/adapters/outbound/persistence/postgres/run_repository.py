@@ -35,30 +35,6 @@ class PostgresCrawlRunRepository:
         )
         return run_from_row(row)
 
-    async def save(self, run: CrawlRun) -> CrawlRun:
-        row = (
-            (
-                await self._session.execute(
-                    sa.update(crawl_run)
-                    .where(crawl_run.c.id == run.id)
-                    .values(
-                        status=run.status.value,
-                        visited_pages=run.visited_pages,
-                        discovered_articles=run.discovered_articles,
-                        inserted_articles=run.inserted_articles,
-                        duplicate_articles=run.duplicate_articles,
-                        failed_pages=run.failed_pages,
-                        completed_at=run.completed_at,
-                        error=run.error,
-                    )
-                    .returning(crawl_run)
-                )
-            )
-            .mappings()
-            .one()
-        )
-        return run_from_row(row)
-
     async def save_terminal(self, run: CrawlRun) -> bool:
         updated = await self._session.execute(
             sa.update(crawl_run)

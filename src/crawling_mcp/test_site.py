@@ -26,13 +26,13 @@ class TestSiteState:
 def _page(title: str, body: str) -> str:
     return f"""<!doctype html>
 <html lang="ko"><head><meta charset="utf-8"><title>{title}</title>
-<meta name="description" content="Crawling MCP local development test site"></head>
+<meta name="description" content="ArticleCrawling local development test site"></head>
 <body><main>{body}</main></body></html>"""
 
 
 def create_test_site(*, username: str = "test-user", password: str = "test-password") -> FastAPI:
     """Create the local development login site; never deploy as a production service."""
-    app = FastAPI(title="Crawling MCP development test site")
+    app = FastAPI(title="ArticleCrawling development test site")
     state = TestSiteState(username=username, password=password)
 
     def require_session(session: str | None) -> None:

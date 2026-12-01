@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from typing import Protocol, cast
-from uuid import UUID
 
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -48,22 +47,7 @@ from crawling_mcp.application.crawl_service import CrawlService
 from crawling_mcp.application.ports.outbound.monitoring import MonitoringUnitOfWorkFactory
 from crawling_mcp.application.ports.outbound.repository import CrawlRepository
 from crawling_mcp.bootstrap.config import IcebergSettings, Settings
-from crawling_mcp.domain.articles import Article
-from crawling_mcp.domain.collection import ArticleDiscoverySummary
-from crawling_mcp.domain.models import (
-    CrawlLimits,
-    CrawlRequest,
-    CrawlResult,
-    PageItem,
-    ScrapePageRequest,
-    SupportedSite,
-)
-from crawling_mcp.domain.monitoring import (
-    CollectionResult,
-    ConfigureTargetRequest,
-    CrawlRun,
-    CrawlTarget,
-)
+from crawling_mcp.domain.models import CrawlLimits
 
 
 class MonitoringStore(MonitoringUnitOfWorkFactory, Protocol):
@@ -78,11 +62,8 @@ class ApplicationContainer:
     def __init__(
         self,
         *,
-        settings: Settings,
         egress_proxy: SafeEgressProxy,
         browser: BrowserManager,
-        auth_registry: AuthRegistry,
-        extractor_registry: ExtractorRegistry,
         article_extractor_registry: ArticleExtractorRegistry,
         auth_service: AuthService,
         crawl_service: CrawlService,
@@ -90,11 +71,8 @@ class ApplicationContainer:
         collection_service: ArticleCollectionService,
         collection_query_service: CollectionQueryService,
     ) -> None:
-        self.settings = settings
         self.egress_proxy = egress_proxy
         self.browser = browser
-        self.auth_registry = auth_registry
-        self.extractor_registry = extractor_registry
         self.article_extractor_registry = article_extractor_registry
         self.auth_service = auth_service
         self.crawl_service = crawl_service
@@ -130,55 +108,6 @@ class ApplicationContainer:
                 finally:
                     await self.egress_proxy.close()
                     self._started = False
-
-    async def scrape_page(self, request: ScrapePageRequest) -> PageItem:
-        """Delegate one-page collection to the application service."""
-        return await self.crawl_service.scrape_page(request)
-
-    async def crawl_site(self, request: CrawlRequest) -> CrawlResult:
-        """Delegate bounded traversal to the application service."""
-        return await self.crawl_service.crawl_site(request)
-
-    async def validate_session(self, auth_profile: str) -> bool:
-        """Validate a stored authentication session."""
-        return await self.auth_service.validate_session(auth_profile)
-
-    def list_supported_sites(self) -> list[SupportedSite]:
-        """Combine authentication and extractor registry metadata."""
-        auth = self.auth_registry.metadata()
-        extractors = self.extractor_registry.metadata()
-        return [
-            SupportedSite(
-                domain=domain,
-                authentication=auth.get(domain, "no_auth"),
-                extractor=extractors.get(domain, "generic"),
-            )
-            for domain in sorted(set(auth) | set(extractors))
-        ]
-
-    async def list_crawl_targets(self, *, enabled: bool | None, limit: int) -> list[CrawlTarget]:
-        return await self.collection_query_service.list_targets(enabled=enabled, limit=limit)
-
-    async def configure_crawl_target(self, request: ConfigureTargetRequest) -> CrawlTarget:
-        return await self.collection_query_service.configure_target(request)
-
-    async def run_crawl_target(self, target_id: UUID) -> CollectionResult:
-        return await self.collection_query_service.run_target(target_id)
-
-    async def get_crawl_status(self, *, target_id: UUID | None, limit: int) -> list[CrawlRun]:
-        return await self.collection_query_service.get_crawl_status(
-            target_id=target_id, limit=limit
-        )
-
-    async def get_recent_articles(
-        self, *, target_id: UUID | None, limit: int
-    ) -> list[ArticleDiscoverySummary]:
-        return await self.collection_query_service.get_recent_articles(
-            target_id=target_id, limit=limit
-        )
-
-    async def get_article(self, article_id: UUID) -> Article | None:
-        return await self.collection_query_service.get_article(article_id)
 
 
 def build_container(
@@ -295,11 +224,8 @@ def build_container(
         monitoring=collection_service,
     )
     return ApplicationContainer(
-        settings=configured,
         egress_proxy=egress_proxy,
         browser=browser,
-        auth_registry=auth_registry,
-        extractor_registry=extractors,
         article_extractor_registry=article_extractors,
         auth_service=auth_service,
         crawl_service=crawl_service,
@@ -310,7 +236,7 @@ def build_container(
 
 
 def build_worker_container(settings: Settings | None = None) -> ApplicationContainer:
-    """Build a worker process graph that shares durable PostgreSQL state with MCP."""
+    """Build a worker process graph that uses durable PostgreSQL state."""
     configured = settings or Settings()
     if configured.repository != "postgres":
         raise ValueError("crawler worker requires repository=postgres")

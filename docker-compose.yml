@@ -31,27 +31,6 @@ services:
       postgres:
         condition: service_healthy
 
-  mcp-server:
-    build:
-      context: .
-    env_file:
-      - path: .env.example
-        required: true
-      - path: .env
-        required: false
-    environment:
-      CRAWLING_MCP_REPOSITORY: postgres
-      CRAWLING_MCP_POSTGRES_DSN: postgresql+asyncpg://crawler:crawler@postgres:5432/crawling
-      CRAWLING_MCP_ALLOW_PRIVATE_NETWORKS: "false"
-    stdin_open: true
-    volumes:
-      - auth-data:/app/data/auth
-      - failures-data:/app/data/failures
-      - screenshots-data:/app/data/screenshots
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-
   crawler-worker:
     build:
       context: .

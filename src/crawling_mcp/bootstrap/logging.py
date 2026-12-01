@@ -16,7 +16,7 @@ def redact_event(_logger: WrappedLogger, _method_name: str, event_dict: EventDic
 
 
 def configure_logging(level: str = "INFO") -> None:
-    """Configure JSON logs on stderr so STDIO protocol output stays clean."""
+    """Configure JSON logs on stderr so CLI JSON output stays clean."""
     logging.basicConfig(stream=sys.stderr, level=level.upper(), format="%(message)s")
     structlog.configure(
         processors=[redact_event, structlog.processors.JSONRenderer()],

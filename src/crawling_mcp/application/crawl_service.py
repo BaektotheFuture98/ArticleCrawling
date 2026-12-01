@@ -17,7 +17,6 @@ from crawling_mcp.domain.errors import (
     AuthenticationRequiredError,
     CrawlError,
     CrawlLimitExceededError,
-    ExtractionError,
     NavigationError,
 )
 from crawling_mcp.domain.models import (
@@ -27,9 +26,6 @@ from crawling_mcp.domain.models import (
     CrawlLimits,
     CrawlRequest,
     CrawlResult,
-    PageItem,
-    PageSnapshot,
-    ScrapePageRequest,
     utc_now,
 )
 from crawling_mcp.domain.redaction import mask_sensitive
@@ -55,14 +51,6 @@ class CrawlService:
         self._auth = auth
         self._limits = limits or CrawlLimits()
         self._log = structlog.get_logger(__name__)
-
-    def _enforce_scrape_limits(self, request: ScrapePageRequest) -> None:
-        if request.request_timeout_seconds > self._limits.request_timeout_seconds:
-            raise CrawlLimitExceededError(
-                field="request_timeout_seconds",
-                requested=request.request_timeout_seconds,
-                allowed=self._limits.request_timeout_seconds,
-            )
 
     def _enforce_crawl_limits(self, request: CrawlRequest) -> None:
         checks = {
@@ -114,23 +102,6 @@ class CrawlService:
                 error_type=type(persistence_error).__name__,
             )
 
-    async def _scrape_with_context(
-        self,
-        request: ScrapePageRequest,
-        context: CrawlContext,
-        engine: CrawlerEngine,
-    ) -> PageSnapshot:
-        if request.auth_profile is None:
-            return await engine.scrape(request, context)
-        if self._auth is None:
-            raise AuthenticationRequiredError(reason="auth_service_not_configured")
-        async with self._auth.context_for(
-            context.domain, request.auth_profile, context.job_id
-        ) as browser_context:
-            context.authenticated = True
-            context.browser_context = browser_context
-            return await engine.scrape(request, context)
-
     async def _crawl_with_context(
         self,
         request: CrawlRequest,
@@ -147,91 +118,6 @@ class CrawlService:
             context.authenticated = True
             context.browser_context = browser_context
             return await engine.crawl(request, context)
-
-    async def _run_scrape_page(self, request: ScrapePageRequest, job_id: UUID) -> PageItem:
-        validated = await self._validator.validate(request.url)
-        authenticated = request.auth_profile is not None
-        extractor = self._extractors.get(validated.hostname, authenticated=authenticated)
-        engine = self._factory.get(request.crawl_mode, authenticated=authenticated)
-        context = CrawlContext(
-            job_id=job_id,
-            domain=validated.hostname,
-            adapter_name=extractor.name,
-        )
-        log_context = {
-            "job_id": str(context.job_id),
-            "url": validated.url,
-            "domain": validated.hostname,
-            "adapter_name": extractor.name,
-        }
-        self._log.info("scrape_started", **log_context)
-        safe_request = request.model_copy(update={"url": validated.url})
-        try:
-            snapshot = await asyncio.wait_for(
-                self._scrape_with_context(safe_request, context, engine),
-                timeout=request.request_timeout_seconds,
-            )
-            await self._validator.validate(snapshot.url)
-            try:
-                items = await extractor.extract(snapshot)
-            except CrawlError:
-                raise
-            except Exception as error:
-                raise ExtractionError(url=snapshot.url, reason=type(error).__name__) from error
-            if not items:
-                raise ExtractionError(url=snapshot.url, reason="no_items")
-        except TimeoutError as error:
-            self._log.warning("scrape_failed", error_code="NAVIGATION_ERROR", **log_context)
-            domain_error = NavigationError(
-                url=validated.url,
-                reason="request_timeout",
-                job_id=context.job_id,
-            )
-            raise domain_error from error
-        except CrawlError as error:
-            error.attach_job_id(context.job_id)
-            self._log.warning("scrape_failed", error_code=error.code, **log_context)
-            raise
-        for item in items:
-            await self._repository.save_page(context.job_id, item)
-        await self._repository.set_counts(
-            context.job_id,
-            visited_pages=1,
-            succeeded_pages=1,
-            failed_pages=0,
-        )
-        await self._repository.complete_job(context.job_id)
-        self._log.info("scrape_completed", final_url=snapshot.url, **log_context)
-        return items[0]
-
-    async def scrape_page(self, request: ScrapePageRequest) -> PageItem:
-        """Run a single-page job under one end-to-end deadline."""
-        self._enforce_scrape_limits(request)
-        job_id = uuid4()
-        try:
-            async with asyncio.timeout(request.request_timeout_seconds):
-                await self._repository.start_job(CrawlResult(job_id=job_id, start_url=request.url))
-                return await self._run_scrape_page(request, job_id)
-        except TimeoutError as error:
-            domain_error = NavigationError(
-                url=request.url,
-                reason="request_timeout",
-                job_id=job_id,
-            )
-            await self._persist_terminal_failure(job_id=job_id, url=request.url, error=domain_error)
-            raise domain_error from error
-        except CrawlError as error:
-            error.attach_job_id(job_id)
-            await self._persist_terminal_failure(job_id=job_id, url=request.url, error=error)
-            raise
-        except Exception as error:
-            domain_error = NavigationError(
-                url=request.url,
-                reason="internal_error",
-                job_id=job_id,
-            )
-            await self._persist_terminal_failure(job_id=job_id, url=request.url, error=domain_error)
-            raise domain_error from error
 
     async def _run_crawl_site(
         self, request: CrawlRequest, job_id: UUID, execution: CrawlExecution | None

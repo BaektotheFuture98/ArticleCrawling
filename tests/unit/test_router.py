@@ -27,8 +27,6 @@ def test_router_preserves_explicit_non_default_label() -> None:
 
 
 class CustomNavigation:
-    name = "custom"
-
     def classify(self, snapshot: PageSnapshot) -> PageType:
         return PageType.LIST
 
@@ -48,4 +46,3 @@ def test_router_delegates_classification_and_links_to_domain_adapter() -> None:
 
     assert router.classify(snapshot, domain="example.com") is PageType.LIST
     assert router.links(snapshot, domain="example.com") == ["https://example.com/allowed/1"]
-    assert registry.metadata()["example.com"] == "custom"

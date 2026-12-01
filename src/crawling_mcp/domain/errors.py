@@ -8,7 +8,7 @@ from crawling_mcp.domain.models import ErrorResponse
 
 
 class CrawlError(Exception):
-    """Base class for errors safe to classify for MCP clients."""
+    """Base class for errors safe to classify across application entry points."""
 
     code = ErrorCode.NAVIGATION_ERROR
     default_message = "크롤링 작업을 완료하지 못했습니다."

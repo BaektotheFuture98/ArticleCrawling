@@ -8,14 +8,6 @@ from crawling_mcp.domain.models import Credentials
 class NoAuthAdapter:
     """Authentication strategy for public pages."""
 
-    def __init__(self, name: str = "no_auth") -> None:
-        self._name = name
-
-    @property
-    def name(self) -> str:
-        """Return public adapter metadata name."""
-        return self._name
-
     @property
     def profile_name(self) -> str:
         """Return the profile configuration adapter key."""

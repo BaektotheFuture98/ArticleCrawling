@@ -1,4 +1,4 @@
-from crawling_mcp.server import main
+from crawling_mcp.adapters.inbound.cli import main
 
 if __name__ == "__main__":
     main()

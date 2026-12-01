@@ -31,6 +31,12 @@ class _Targets:
         self._store._targets[target.id] = target
         return target.model_copy(deep=True)
 
+    async def create_or_get(self, value: CrawlTargetCreate) -> CrawlTarget:
+        for target in self._store._targets.values():
+            if target.url == value.url:
+                return target.model_copy(deep=True)
+        return await self.create(value)
+
     async def get(self, target_id: UUID, *, for_update: bool = False) -> CrawlTarget | None:
         target = self._store._targets.get(target_id)
         return target.model_copy(deep=True) if target else None
@@ -191,10 +197,6 @@ class _Articles:
     def __init__(self, store: InMemoryMonitoringStore) -> None:
         self._store = store
 
-    async def find_by_url(self, url: str) -> Article | None:
-        article = next((item for item in self._store._articles.values() if item.url == url), None)
-        return article.model_copy(deep=True) if article else None
-
     async def find_metadata_by_urls(self, urls: list[str]) -> dict[str, Article]:
         requested = set(urls)
         return {
@@ -219,11 +221,6 @@ class _Articles:
         article = Article(id=uuid4(), **candidate.model_dump())
         self._store._articles[article.id] = article
         return ArticleInsertResult(article=article.model_copy(deep=True), inserted=True)
-
-    async def update(self, article_id: UUID, candidate: ArticleCandidate) -> Article:
-        article = Article(id=article_id, **candidate.model_dump())
-        self._store._articles[article_id] = article
-        return article.model_copy(deep=True)
 
 
 class _Discoveries:
@@ -268,10 +265,6 @@ class _Runs:
     async def create(self, value: CrawlRunCreate) -> CrawlRun:
         run = CrawlRun(id=uuid4(), **value.model_dump())
         self._store._runs[run.id] = run
-        return run.model_copy(deep=True)
-
-    async def save(self, run: CrawlRun) -> CrawlRun:
-        self._store._runs[run.id] = run.model_copy(deep=True)
         return run.model_copy(deep=True)
 
     async def save_terminal(self, run: CrawlRun) -> bool:

@@ -180,7 +180,9 @@ async def test_crawl_run_repository_orders_latest_status() -> None:
         second = await uow.runs.create(
             CrawlRunCreate(target_id=target.id, started_at=now + timedelta(seconds=1))
         )
-        await uow.runs.save(second.model_copy(update={"status": CrawlJobStatus.COMPLETED}))
+        assert await uow.runs.save_terminal(
+            second.model_copy(update={"status": CrawlJobStatus.COMPLETED})
+        )
         latest = await uow.runs.latest(target_id=target.id, limit=1)
 
     assert first.id != second.id

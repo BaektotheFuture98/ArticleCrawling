@@ -1,7 +1,7 @@
 [project]
-name = "python-crawling-mcp"
+name = "article-crawling"
 version = "0.1.0"
-description = "Secure, extensible crawling MCP server"
+description = "Scheduled news article collection with Iceberg storage"
 readme = "README.md"
 requires-python = ">=3.12,<3.15"
 dependencies = [
@@ -11,12 +11,12 @@ dependencies = [
   "crawlee[beautifulsoup,playwright]>=1.8.3,<2",
   "fastapi>=0.116,<1",
   "httpx>=0.28,<1",
-  "mcp>=1.28.1,<2",
   "playwright>=1.61,<2",
   "pyarrow>=20,<25",
   "pyiceberg>=0.10,<1",
   "pydantic>=2.13.4,<3",
   "pydantic-settings>=2.10,<3",
+  "python-multipart>=0.0.32,<1",
   "pyyaml>=6.0.2,<7",
   "sqlalchemy>=2.0,<3",
   "structlog>=25.4,<26",
@@ -24,9 +24,9 @@ dependencies = [
 ]
 
 [project.scripts]
-crawling-mcp = "crawling_mcp.__main__:main"
-crawling-mcp-worker = "crawling_mcp.worker:main"
-crawling-mcp-test-site = "crawling_mcp.test_site:main"
+crawlctl = "crawling_mcp.adapters.inbound.cli:main"
+article-crawling-worker = "crawling_mcp.worker:main"
+article-crawling-test-site = "crawling_mcp.test_site:main"
 
 [dependency-groups]
 dev = [

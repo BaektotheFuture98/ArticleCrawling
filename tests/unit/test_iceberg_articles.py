@@ -17,7 +17,7 @@ from crawling_mcp.domain.articles import ArticleCandidate
 
 
 @pytest.mark.asyncio
-async def test_iceberg_articles_upsert_by_canonical_url(
+async def test_iceberg_preserves_first_article_by_canonical_url(
     iceberg_articles: IcebergArticleRepository,
 ) -> None:
     url = "https://example.com/news/a"
@@ -26,13 +26,12 @@ async def test_iceberg_articles_upsert_by_canonical_url(
     )
     try:
         first = await iceberg_articles.insert_or_get(article)
-        duplicate = await iceberg_articles.insert_or_get(article)
-        assert first.inserted and not duplicate.inserted
-        updated = await iceberg_articles.update(
-            first.article.id, article.model_copy(update={"content": "Updated body"})
+        duplicate = await iceberg_articles.insert_or_get(
+            article.model_copy(update={"content": "Edited body"})
         )
-        assert first.article.id == duplicate.article.id == updated.id
-        assert await iceberg_articles.get_by_id(first.article.id) == updated
+        assert first.inserted and not duplicate.inserted
+        assert duplicate.article == first.article
+        assert await iceberg_articles.get_by_id(first.article.id) == first.article
         summaries = await iceberg_articles.find_metadata_by_urls([url, "https://example.org"])
         assert list(summaries) == [url]
         assert summaries[url].title == article.title
@@ -74,4 +73,4 @@ async def test_iceberg_table_creation_honors_configured_s3_path(
     catalog.load_table.return_value = table
     table.location.return_value = "s3://warehouse/news/other"
     with pytest.raises(ValueError, match="does not match"):
-        await repository.find_by_url("https://example.com/news/a")
+        await repository.find_metadata_by_urls(["https://example.com/news/a"])

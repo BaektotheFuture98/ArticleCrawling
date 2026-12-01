@@ -14,6 +14,7 @@ from crawling_mcp.domain.monitoring import (
     CrawlTarget,
     CrawlTargetCreate,
 )
+from crawling_mcp.domain.policies import normalize_url
 
 
 class CollectionQueryService:
@@ -27,6 +28,19 @@ class CollectionQueryService:
     ) -> None:
         self._uow_factory = uow_factory
         self._monitoring = monitoring
+
+    async def register_targets(self, targets: list[CrawlTargetCreate]) -> list[CrawlTarget]:
+        normalized = {
+            normalize_url(target.url, remove_tracking=False): target for target in targets
+        }
+        async with self._uow_factory() as uow:
+            stored = {}
+            # Lock overlapping imports in a consistent URL order.
+            for url in sorted(normalized):
+                value = normalized[url].model_copy(update={"url": url})
+                stored[url] = await uow.targets.create_or_get(value)
+            await uow.commit()
+        return [stored[url] for url in normalized]
 
     async def configure_target(self, request: ConfigureTargetRequest) -> CrawlTarget:
         values = request.model_dump(exclude={"target_id"}, exclude_none=True)

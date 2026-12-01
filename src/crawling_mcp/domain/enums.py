@@ -28,7 +28,7 @@ class PageType(StrEnum):
 
 
 class ErrorCode(StrEnum):
-    """Stable error codes returned to MCP clients."""
+    """Stable error codes for crawling failures."""
 
     INVALID_URL = "INVALID_URL"
     BLOCKED_URL = "BLOCKED_URL"

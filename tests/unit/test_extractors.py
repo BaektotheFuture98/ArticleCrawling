@@ -45,10 +45,3 @@ def test_extractor_registry_uses_exact_registration_and_public_fallback() -> Non
     assert registry.get("public.example", authenticated=False).name == "generic"
     with pytest.raises(UnsupportedSiteError):
         registry.get("unknown.example", authenticated=True)
-
-
-def test_extractor_registry_returns_secret_free_metadata_snapshot() -> None:
-    registry = ExtractorRegistry(default=GenericExtractor())
-    registry.register("example.com", GenericExtractor(name="example"))
-
-    assert registry.metadata() == {"example.com": "example"}

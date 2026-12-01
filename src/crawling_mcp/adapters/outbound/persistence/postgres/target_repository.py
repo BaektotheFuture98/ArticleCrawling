@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from uuid import UUID
 
 import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import Insert, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from crawling_mcp.adapters.outbound.persistence.postgres.mapping import target_from_row
@@ -36,22 +37,34 @@ class PostgresTargetRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
+    @staticmethod
+    def _insert(target: CrawlTargetCreate) -> Insert:
+        return insert(crawl_target).values(
+            url=target.url,
+            interval_seconds=target.interval_seconds,
+            enabled=target.enabled,
+            crawl_mode=target.crawl_mode.value,
+            auth_profile=target.auth_profile,
+            crawl_options=_options(target),
+            discovery_lag_seconds=target.discovery_lag_seconds,
+            discovery_overlap_seconds=target.discovery_overlap_seconds,
+        )
+
     async def create(self, target: CrawlTargetCreate) -> CrawlTarget:
+        statement = self._insert(target).returning(crawl_target)
+        row = (await self._session.execute(statement)).mappings().one()
+        return target_from_row(row)
+
+    async def create_or_get(self, target: CrawlTargetCreate) -> CrawlTarget:
         statement = (
-            sa.insert(crawl_target)
-            .values(
-                url=target.url,
-                interval_seconds=target.interval_seconds,
-                enabled=target.enabled,
-                crawl_mode=target.crawl_mode.value,
-                auth_profile=target.auth_profile,
-                crawl_options=_options(target),
-                discovery_lag_seconds=target.discovery_lag_seconds,
-                discovery_overlap_seconds=target.discovery_overlap_seconds,
-            )
+            self._insert(target)
+            .on_conflict_do_nothing(index_elements=[crawl_target.c.url])
             .returning(crawl_target)
         )
-        row = (await self._session.execute(statement)).mappings().one()
+        row = (await self._session.execute(statement)).mappings().one_or_none()
+        if row is None:
+            existing = sa.select(crawl_target).where(crawl_target.c.url == target.url)
+            row = (await self._session.execute(existing)).mappings().one()
         return target_from_row(row)
 
     async def get(self, target_id: UUID, *, for_update: bool = False) -> CrawlTarget | None:

@@ -10,12 +10,13 @@ from crawling_mcp.domain.errors import UnsupportedSiteError
 
 
 def test_auth_registry_resolves_registered_adapter_and_public_fallback() -> None:
-    registry = AuthRegistry(default=NoAuthAdapter())
-    registered = NoAuthAdapter(name="form_login")
+    fallback = NoAuthAdapter()
+    registry = AuthRegistry(default=fallback)
+    registered = NoAuthAdapter()
     registry.register("example.com", registered)
 
     assert registry.get("example.com", required=True) is registered
-    assert registry.get("public.example", required=False).name == "no_auth"
+    assert registry.get("public.example", required=False) is fallback
     with pytest.raises(UnsupportedSiteError):
         registry.get("unknown.example", required=True)
 

@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
-from types import MappingProxyType
-
 from crawling_mcp.application.ports.outbound.authentication import AuthenticationAdapter
 from crawling_mcp.domain.errors import UnsupportedSiteError
 
@@ -27,9 +24,3 @@ class AuthRegistry:
         if required:
             raise UnsupportedSiteError(domain=normalized)
         return self._default
-
-    def metadata(self) -> Mapping[str, str]:
-        """Return immutable adapter names without credentials."""
-        return MappingProxyType(
-            {domain: adapter.name for domain, adapter in sorted(self._adapters.items())}
-        )

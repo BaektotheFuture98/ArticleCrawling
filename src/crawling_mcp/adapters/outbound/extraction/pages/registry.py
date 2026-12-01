@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
-from types import MappingProxyType
-
 from crawling_mcp.application.ports.outbound.extractor import PageExtractor
 from crawling_mcp.domain.errors import UnsupportedSiteError
 
@@ -27,9 +24,3 @@ class ExtractorRegistry:
         if authenticated:
             raise UnsupportedSiteError(domain=normalized)
         return self._default
-
-    def metadata(self) -> Mapping[str, str]:
-        """Return an immutable, secret-free registry snapshot."""
-        return MappingProxyType(
-            {domain: extractor.name for domain, extractor in sorted(self._extractors.items())}
-        )

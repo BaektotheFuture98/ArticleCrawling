@@ -11,7 +11,6 @@ def test_compose_declares_services_and_isolated_data_volumes() -> None:
     assert set(compose["services"]) == {
         "postgres",
         "migrate",
-        "mcp-server",
         "crawler-worker",
         "test-site",
     }
@@ -21,16 +20,14 @@ def test_compose_declares_services_and_isolated_data_volumes() -> None:
         "screenshots-data",
         "postgres-data",
     }
-    mounts = set(compose["services"]["mcp-server"]["volumes"])
+    mounts = set(compose["services"]["crawler-worker"]["volumes"])
     assert mounts == {
         "auth-data:/app/data/auth",
         "failures-data:/app/data/failures",
         "screenshots-data:/app/data/screenshots",
     }
-    mcp = compose["services"]["mcp-server"]
-    assert mcp["environment"]["CRAWLING_MCP_ALLOW_PRIVATE_NETWORKS"] == "false"
-    assert mcp["depends_on"]["migrate"]["condition"] == "service_completed_successfully"
     worker = compose["services"]["crawler-worker"]
+    assert worker["environment"]["CRAWLING_MCP_ALLOW_PRIVATE_NETWORKS"] == "false"
     assert worker["entrypoint"] == [
         "/app/.venv/bin/python",
         "-m",
@@ -44,12 +41,9 @@ def test_compose_declares_services_and_isolated_data_volumes() -> None:
 def test_test_compose_override_scopes_private_access_to_test_site() -> None:
     override = yaml.safe_load(Path("docker-compose.test.yml").read_text(encoding="utf-8"))
 
-    mcp = override["services"]["mcp-server"]
-    assert mcp["environment"]["CRAWLING_MCP_ALLOW_PRIVATE_NETWORKS"] == "true"
-    assert mcp["environment"]["CRAWLING_MCP_DOMAIN_ALLOWLIST"] == '["test-site"]'
-    assert mcp["depends_on"]["test-site"]["condition"] == "service_healthy"
     worker = override["services"]["crawler-worker"]
     assert worker["environment"]["CRAWLING_MCP_ALLOW_PRIVATE_NETWORKS"] == "true"
+    assert worker["environment"]["CRAWLING_MCP_DOMAIN_ALLOWLIST"] == '["test-site"]'
     assert worker["depends_on"]["test-site"]["condition"] == "service_healthy"
 
 
@@ -58,7 +52,7 @@ def test_dockerfile_uses_matching_playwright_image_and_non_root_user() -> None:
 
     assert "mcr.microsoft.com/playwright/python:v1.62.0-noble" in dockerfile
     assert "USER crawling" in dockerfile
-    assert 'ENTRYPOINT ["/app/.venv/bin/python", "-m", "crawling_mcp"]' in dockerfile
+    assert 'ENTRYPOINT ["/app/.venv/bin/python", "-m", "crawling_mcp.worker"]' in dockerfile
     assert "COPY alembic.ini" in dockerfile
 
 

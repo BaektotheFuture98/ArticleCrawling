@@ -1,4 +1,4 @@
-"""Guard common commands that touch Crawl_MCP secrets or operational state."""
+"""Guard common commands that touch ArticleCrawling secrets or operational state."""
 
 from __future__ import annotations
 
@@ -12,6 +12,8 @@ _ENV_FILE = re.compile(r"(?<![\w.-])\.env(?:\.[\w.-]+)?")
 _AUTH_PATH = re.compile(r"(?<![\w.-])data/auth(?:/[^\s\"';&|<>]*)?(?![\w./-])")
 _ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
 _PYTHON = re.compile(r"python(?:3(?:\.\d+)?)?")
+_MIGRATION_ACTIONS = {"upgrade", "downgrade", "stamp"}
+_CLI_OPERATIONS = (["run"], ["run-due"], ["validate-session"])
 _SHELL_SEPARATORS = ";&|()\n"
 
 _OPERATIONAL_COMMAND = "Worker 기동과 DB 변경 전에 대상 환경을 확인하세요."
@@ -103,13 +105,15 @@ def command_denial(words: list[str]) -> str | None:
         return None
 
     executable, *args = words
-    if executable.rsplit("/", 1)[-1] == "uv" and args[:1] == ["run"]:
-        _, words = leading_options(
-            args[1:], {"--directory", "--project", "--python", "-p", "--with", "--env-file"}
-        )
-        if not words:
-            return None
-        executable, *args = words
+    if executable.rsplit("/", 1)[-1] == "uv":
+        _, uv_args = leading_options(args, {"--directory", "--project"})
+        if uv_args[:1] == ["run"]:
+            _, words = leading_options(
+                uv_args[1:], {"--directory", "--project", "--python", "-p", "--with", "--env-file"}
+            )
+            if not words:
+                return None
+            executable, *args = words
 
     executable = executable.rsplit("/", 1)[-1]
     if executable == "docker":
@@ -118,15 +122,24 @@ def command_denial(words: list[str]) -> str | None:
         )
         if command[:1] == ["compose"]:
             return compose_denial(command[1:], local_docker=not options)
-    elif executable == "crawling-mcp-worker" or (
-        executable == "alembic" and {"upgrade", "downgrade", "stamp"}.intersection(args)
+    elif (
+        executable == "article-crawling-worker"
+        or (executable == "alembic" and _MIGRATION_ACTIONS.intersection(args))
+        or (executable == "crawlctl" and args[:1] in _CLI_OPERATIONS)
     ):
         return _OPERATIONAL_COMMAND
     elif _PYTHON.fullmatch(executable):
         for index, arg in enumerate(args):
-            if arg == "-m" and args[index + 1 : index + 2] == ["crawling_mcp.worker"]:
-                return _OPERATIONAL_COMMAND
-            if arg in {"-m", "-c"} or not arg.startswith("-"):
+            if arg == "-m" and index + 1 < len(args):
+                module = args[index + 1]
+                if (
+                    (module == "crawling_mcp" and args[index + 2 : index + 3] in _CLI_OPERATIONS)
+                    or module == "crawling_mcp.worker"
+                    or (module == "alembic" and _MIGRATION_ACTIONS.intersection(args[index + 2 :]))
+                ):
+                    return _OPERATIONAL_COMMAND
+                break
+            if arg == "-c" or not arg.startswith("-"):
                 break
     return None
 

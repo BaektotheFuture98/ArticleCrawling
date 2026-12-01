@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
-from types import MappingProxyType
 from typing import Protocol
 from urllib.parse import urlsplit
 
@@ -12,9 +10,6 @@ from crawling_mcp.domain.models import PageSnapshot
 class PageNavigationAdapter(Protocol):
     """Site-specific page classification and link-discovery strategy."""
 
-    @property
-    def name(self) -> str: ...
-
     def classify(self, snapshot: PageSnapshot) -> PageType: ...
 
     def links(self, snapshot: PageSnapshot) -> list[str]: ...
@@ -22,8 +17,6 @@ class PageNavigationAdapter(Protocol):
 
 class GenericNavigationAdapter:
     """Conservative public-site navigation heuristics."""
-
-    name = "generic"
 
     def classify(self, snapshot: PageSnapshot) -> PageType:
         """Classify common root, list and detail URL shapes."""
@@ -44,8 +37,6 @@ class GenericNavigationAdapter:
 
 class ExampleNavigationAdapter(GenericNavigationAdapter):
     """Explicit page and link rules for the local development site."""
-
-    name = "example"
 
     def classify(self, snapshot: PageSnapshot) -> PageType:
         """Classify the local login, list and detail routes."""
@@ -77,12 +68,6 @@ class NavigationRegistry:
         if domain is None:
             return self._default
         return self._adapters.get(domain.lower().rstrip("."), self._default)
-
-    def metadata(self) -> Mapping[str, str]:
-        """Return an immutable registry snapshot."""
-        return MappingProxyType(
-            {domain: adapter.name for domain, adapter in sorted(self._adapters.items())}
-        )
 
 
 class PageRouter:

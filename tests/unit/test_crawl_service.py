@@ -107,27 +107,6 @@ class FakeFactory:
 
 
 @pytest.mark.asyncio
-async def test_scrape_page_validates_initial_and_redirect_urls_before_extracting() -> None:
-    validator = RecordingValidator()
-    factory = FakeFactory(FakeEngine())
-    repository = InMemoryRepository()
-    registry = ExtractorRegistry(default=GenericExtractor())
-    service = CrawlService(
-        validator=validator,
-        factory=factory,
-        extractors=registry,
-        repository=repository,
-    )
-
-    item = await service.scrape_page(ScrapePageRequest(url="https://example.com/start"))
-
-    assert validator.urls == ["https://example.com/start", "https://example.com/final"]
-    assert item.title == "Example"
-    assert item.content == "Hello"
-    assert factory.calls == [(CrawlMode.AUTO, False)]
-
-
-@pytest.mark.asyncio
 async def test_crawl_site_persists_engine_result() -> None:
     validator = RecordingValidator()
     engine = FakeEngine()

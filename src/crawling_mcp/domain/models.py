@@ -195,14 +195,6 @@ class Credentials(BaseModel):
     password: str
 
 
-class SupportedSite(BaseModel):
-    """Public registry metadata."""
-
-    domain: str
-    authentication: str
-    extractor: str
-
-
 class ArtifactPaths(BaseModel):
     """Paths to failure diagnostics captured for a job."""
 
