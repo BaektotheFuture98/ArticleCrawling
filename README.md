@@ -95,6 +95,8 @@ cp .env.example .env
 `.env.example`에는 로컬 PostgreSQL 접속 주소와 기본 테이블 `crawl_target`이 설정돼 있습니다.
 CLI나 Worker를 실행하기 전에 [PostgreSQL 접속 설정](#postgresql-접속-설정)을 확인하고,
 `.env`에 [Iceberg 기사 저장 설정](#기사-저장-설정)을 입력합니다.
+Worker 주기, 재시도, 브라우저 같은 옵션은 [설정 모델](src/crawling_mcp/bootstrap/config.py)의
+기본값을 사용합니다. 값을 바꿀 때만 해당 `ARTICLE_CRAWLING_` 변수를 `.env`에 추가합니다.
 기존 로컬·배포 설정을 사용 중이면 환경변수 이름의 접두사를 `ARTICLE_CRAWLING_`으로 변경합니다.
 
 ### 2. PostgreSQL 시작 및 스키마 준비
