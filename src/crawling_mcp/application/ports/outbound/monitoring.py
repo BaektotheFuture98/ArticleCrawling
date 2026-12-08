@@ -11,11 +11,8 @@ from crawling_mcp.domain.articles import (
     ArticleCandidate,
     ArticleInsertResult,
 )
-from crawling_mcp.domain.collection import ArticleDiscoveryCreate, ArticleDiscoverySummary
 from crawling_mcp.domain.models import CrawlExecution, CrawlRequest, CrawlResult
 from crawling_mcp.domain.monitoring import (
-    CrawlRun,
-    CrawlRunCreate,
     CrawlTarget,
     CrawlTargetCreate,
 )
@@ -92,8 +89,6 @@ class TargetRepository(Protocol):
 
 
 class ArticleRepository(Protocol):
-    async def find_metadata_by_urls(self, urls: list[str]) -> dict[str, Article]: ...
-
     async def get_by_id(self, article_id: UUID) -> Article | None: ...
 
     async def insert_or_get(self, candidate: ArticleCandidate) -> ArticleInsertResult: ...
@@ -101,31 +96,9 @@ class ArticleRepository(Protocol):
     async def close(self) -> None: ...
 
 
-class ArticleDiscoveryRepository(Protocol):
-    async def record(self, discovery: ArticleDiscoveryCreate) -> bool: ...
-
-    async def list_recent(
-        self, *, target_id: UUID | None = None, limit: int = 50
-    ) -> builtins.list[ArticleDiscoverySummary]: ...
-
-
-class CrawlRunRepository(Protocol):
-    async def create(self, run: CrawlRunCreate) -> CrawlRun: ...
-
-    async def save_terminal(self, run: CrawlRun) -> bool: ...
-
-    async def fail_running(self, target_id: UUID, *, completed_at: datetime, error: str) -> int: ...
-
-    async def latest(
-        self, *, target_id: UUID | None = None, limit: int = 50
-    ) -> builtins.list[CrawlRun]: ...
-
-
 class MonitoringUnitOfWork(Protocol):
     targets: TargetRepository
     articles: ArticleRepository
-    discoveries: ArticleDiscoveryRepository
-    runs: CrawlRunRepository
 
     async def __aenter__(self) -> MonitoringUnitOfWork: ...
 

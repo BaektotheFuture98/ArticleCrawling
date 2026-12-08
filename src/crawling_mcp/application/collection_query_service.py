@@ -5,12 +5,10 @@ from uuid import UUID
 from crawling_mcp.application.ports.inbound.collection import CollectionRunner
 from crawling_mcp.application.ports.outbound.monitoring import MonitoringUnitOfWorkFactory
 from crawling_mcp.domain.articles import Article
-from crawling_mcp.domain.collection import ArticleDiscoverySummary
 from crawling_mcp.domain.models import utc_now
 from crawling_mcp.domain.monitoring import (
     CollectionResult,
     ConfigureTargetRequest,
-    CrawlRun,
     CrawlTarget,
     CrawlTargetCreate,
 )
@@ -18,7 +16,7 @@ from crawling_mcp.domain.policies import normalize_url
 
 
 class CollectionQueryService:
-    """Bounded article discovery commands and queries for transport adapters."""
+    """Collection target commands and article lookup for transport adapters."""
 
     def __init__(
         self,
@@ -76,21 +74,12 @@ class CollectionQueryService:
 
     async def get_crawl_status(
         self, *, target_id: UUID | None = None, limit: int = 50
-    ) -> list[CrawlRun]:
+    ) -> list[CrawlTarget]:
+        if target_id is None:
+            return await self.list_targets(limit=limit)
         async with self._uow_factory() as uow:
-            return await uow.runs.latest(
-                target_id=target_id,
-                limit=min(max(limit, 1), 100),
-            )
-
-    async def get_recent_articles(
-        self, *, target_id: UUID | None = None, limit: int = 50
-    ) -> list[ArticleDiscoverySummary]:
-        async with self._uow_factory() as uow:
-            return await uow.discoveries.list_recent(
-                target_id=target_id,
-                limit=min(max(limit, 1), 100),
-            )
+            target = await uow.targets.get(target_id)
+        return [target] if target is not None else []
 
     async def get_article(self, article_id: UUID) -> Article | None:
         async with self._uow_factory() as uow:

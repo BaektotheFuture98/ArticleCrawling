@@ -12,7 +12,10 @@ class IcebergSettings(BaseSettings):
     """REST catalog and Garage S3 settings for the article table."""
 
     model_config = SettingsConfigDict(
-        env_prefix="CRAWLING_MCP_ICEBERG_", env_file=".env", extra="ignore", env_ignore_empty=True
+        env_prefix="ARTICLE_CRAWLING_ICEBERG_",
+        env_file=".env",
+        extra="ignore",
+        env_ignore_empty=True,
     )
 
     catalog_uri: AnyHttpUrl
@@ -42,14 +45,20 @@ class IcebergSettings(BaseSettings):
 class Settings(BaseSettings):
     """Environment-driven application settings."""
 
-    model_config = SettingsConfigDict(env_prefix="CRAWLING_MCP_", env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_prefix="ARTICLE_CRAWLING_", env_file=".env", extra="ignore"
+    )
 
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     repository: Literal["memory", "file", "postgres"] = "file"
     data_dir: Path = Path("data")
     postgres_dsn: str = Field(
         default="postgresql+asyncpg://crawler:crawler@127.0.0.1:54329/crawling",
-        validation_alias=AliasChoices("CRAWLING_MCP_POSTGRES_DSN", "DATABASE_URL"),
+        validation_alias=AliasChoices("ARTICLE_CRAWLING_POSTGRES_DSN", "DATABASE_URL"),
+    )
+    postgres_table: str = Field(
+        default="crawl_target",
+        pattern=r"^[a-z_][a-z0-9_]{0,62}(\.[a-z_][a-z0-9_]{0,62})?$",
     )
     worker_poll_interval_seconds: float = Field(default=5.0, gt=0, le=300)
     worker_batch_size: int = Field(default=10, ge=1, le=100)

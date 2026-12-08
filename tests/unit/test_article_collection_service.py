@@ -174,7 +174,6 @@ async def test_overlap_reobservation_is_duplicate_and_does_not_update_article() 
     assert second is not None and second.duplicate_articles == 1
     assert len(store._articles) == 1
     assert next(iter(store._articles.values())).content == "원문"
-    assert len(store._discoveries) == 1
 
 
 @pytest.mark.asyncio
@@ -231,14 +230,14 @@ async def test_partial_page_failure_does_not_advance_watermark() -> None:
             CrawlTargetCreate(url="https://example.com/partial", interval_seconds=60)
         )
 
-    with pytest.raises(IncompleteCollectionError):
+    with pytest.raises(IncompleteCollectionError) as failure:
         await service(store, PartialFailureRunner(), clock, []).run_target(target.id, force=True)
 
     async with store() as uow:
         stored = await uow.targets.get(target.id)
-        runs = await uow.runs.latest(target_id=target.id)
     assert stored is not None and stored.discovery_watermark_at is None
-    assert runs[0].failed_pages == 1
+    assert stored.last_error == "IncompleteCollectionError"
+    assert failure.value.failed_pages == 1
 
 
 class TakeoverRunner(FakeRunner):
@@ -266,7 +265,7 @@ class TakeoverRunner(FakeRunner):
 
 
 @pytest.mark.asyncio
-async def test_lost_lease_cannot_finalize_run_or_watermark() -> None:
+async def test_lost_lease_cannot_finalize_target_or_watermark() -> None:
     now = datetime(2026, 8, 10, 1, 10, tzinfo=UTC)
     clock = MutableClock(now)
     store = InMemoryMonitoringStore()

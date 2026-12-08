@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
@@ -29,34 +28,3 @@ class CollectionWindow(BaseModel):
             return False
         value = as_utc(published_at)
         return as_utc(self.start) <= value < as_utc(self.end)
-
-
-class ArticleDiscovery(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    target_id: UUID
-    article_id: UUID
-    discovered_at: datetime
-
-
-class ArticleDiscoveryCreate(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    target_id: UUID
-    article_id: UUID
-    canonical_url: str
-    discovered_at: datetime
-
-
-class ArticleDiscoverySummary(BaseModel):
-    """Bounded discovery record returned by application queries."""
-
-    model_config = ConfigDict(frozen=True)
-
-    target_id: UUID
-    article_id: UUID
-    title: str = ""
-    publisher: str | None = None
-    url: str
-    published_at: datetime | None = None
-    discovered_at: datetime

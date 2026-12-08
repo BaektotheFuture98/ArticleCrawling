@@ -5,8 +5,8 @@ from typing import Any
 
 from sqlalchemy.engine import RowMapping
 
-from crawling_mcp.domain.enums import CrawlJobStatus, CrawlMode
-from crawling_mcp.domain.monitoring import CrawlRun, CrawlTarget
+from crawling_mcp.domain.enums import CrawlMode
+from crawling_mcp.domain.monitoring import CrawlTarget
 
 StorageRow = Mapping[str, Any] | RowMapping
 
@@ -33,20 +33,4 @@ def target_from_row(row: StorageRow) -> CrawlTarget:
         discovery_lag_seconds=int(row["discovery_lag_seconds"]),
         discovery_overlap_seconds=int(row["discovery_overlap_seconds"]),
         **dict(row["crawl_options"] or {}),
-    )
-
-
-def run_from_row(row: StorageRow) -> CrawlRun:
-    return CrawlRun(
-        id=row["id"],
-        target_id=row["target_id"],
-        status=CrawlJobStatus(str(row["status"])),
-        visited_pages=int(row["visited_pages"]),
-        discovered_articles=int(row["discovered_articles"]),
-        inserted_articles=int(row["inserted_articles"]),
-        duplicate_articles=int(row["duplicate_articles"]),
-        failed_pages=int(row["failed_pages"]),
-        started_at=row["started_at"],
-        completed_at=row["completed_at"],
-        error=row["error"],
     )

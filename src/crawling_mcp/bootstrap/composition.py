@@ -150,7 +150,10 @@ def build_container(
         articles = IcebergArticleRepository(iceberg_settings)
         engine = create_async_engine(configured.postgres_dsn)
         repository = InMemoryRepository()
-        monitoring_store = cast(MonitoringStore, PostgresMonitoringStore(engine, articles))
+        monitoring_store = cast(
+            MonitoringStore,
+            PostgresMonitoringStore(engine, articles, table_name=configured.postgres_table),
+        )
     else:
         repository = FileRepository(configured.data_dir / "results")
         monitoring_store = cast(MonitoringStore, InMemoryMonitoringStore())

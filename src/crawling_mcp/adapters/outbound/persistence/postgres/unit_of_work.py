@@ -5,39 +5,32 @@ from types import TracebackType
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
-from crawling_mcp.adapters.outbound.persistence.postgres.discovery_repository import (
-    PostgresArticleDiscoveryRepository,
-)
-from crawling_mcp.adapters.outbound.persistence.postgres.run_repository import (
-    PostgresCrawlRunRepository,
-)
+from crawling_mcp.adapters.outbound.persistence.postgres.schema import crawl_target
 from crawling_mcp.adapters.outbound.persistence.postgres.target_repository import (
     PostgresTargetRepository,
 )
 from crawling_mcp.application.ports.outbound.monitoring import (
-    ArticleDiscoveryRepository,
     ArticleRepository,
-    CrawlRunRepository,
     TargetRepository,
 )
 
 
 class PostgresMonitoringUnitOfWork:
     def __init__(
-        self, sessions: async_sessionmaker[AsyncSession], articles: ArticleRepository
+        self,
+        sessions: async_sessionmaker[AsyncSession],
+        articles: ArticleRepository,
+        target_table: sa.Table,
     ) -> None:
         self._sessions = sessions
         self._session: AsyncSession | None = None
+        self._target_table = target_table
         self.targets: TargetRepository
         self.articles = articles
-        self.discoveries: ArticleDiscoveryRepository
-        self.runs: CrawlRunRepository
 
     async def __aenter__(self) -> PostgresMonitoringUnitOfWork:
         self._session = self._sessions()
-        self.targets = PostgresTargetRepository(self._session)
-        self.discoveries = PostgresArticleDiscoveryRepository(self._session, self.articles)
-        self.runs = PostgresCrawlRunRepository(self._session)
+        self.targets = PostgresTargetRepository(self._session, self._target_table)
         return self
 
     async def __aexit__(
@@ -67,13 +60,22 @@ class PostgresMonitoringUnitOfWork:
 
 
 class PostgresMonitoringStore:
-    def __init__(self, engine: AsyncEngine, articles: ArticleRepository) -> None:
+    def __init__(
+        self, engine: AsyncEngine, articles: ArticleRepository, *, table_name: str = "crawl_target"
+    ) -> None:
         self._engine = engine
         self._articles = articles
         self._sessions = async_sessionmaker(engine, expire_on_commit=False)
+        schema, _, name = table_name.rpartition(".")
+        target_metadata = sa.MetaData()
+        self._target_table = (
+            crawl_target.to_metadata(target_metadata, schema=schema, name=name)
+            if schema
+            else crawl_target.to_metadata(target_metadata, name=name)
+        )
 
     def __call__(self) -> PostgresMonitoringUnitOfWork:
-        return PostgresMonitoringUnitOfWork(self._sessions, self._articles)
+        return PostgresMonitoringUnitOfWork(self._sessions, self._articles, self._target_table)
 
     async def close(self) -> None:
         try:

@@ -1,7 +1,7 @@
 # ArticleCrawling
 
 등록된 언론사 섹션에서 새로 발행된 기사를 수집해 Garage(S3)의 Iceberg 테이블에 저장합니다.
-PostgreSQL은 수집 대상, 발견 기록과 실행 이력을 관리합니다. `crawlctl`로 수집 대상을
+PostgreSQL의 수집 대상 테이블은 URL과 스케줄 상태를 관리합니다. `crawlctl`로 수집 대상을
 등록하고 배치를 실행하거나, Worker를 상시 실행해 주기적으로 수집할 수 있습니다.
 
 ## 수집 계약
@@ -13,7 +13,6 @@ PostgreSQL은 수집 대상, 발견 기록과 실행 이력을 관리합니다. 
   저장하지 않습니다.
 - canonical URL이 같은 기사는 전체 target에서 Iceberg에 한 건만 저장합니다.
 - 이미 저장된 URL을 다시 보더라도 기사 본문을 수정하지 않습니다.
-- 수집 대상과 canonical URL의 관계는 `ARTICLE_DISCOVERY`에 한 번만 기록합니다.
 
 수집 구간은 다음과 같습니다.
 
@@ -24,8 +23,8 @@ end   = 현재 시각 - discovery_lag_seconds
 ```
 
 기본 lag는 30초, overlap은 300초입니다. lag는 게시 시스템과 수집기 사이의 시계 차이를
-흡수하고, overlap은 늦게 노출된 기사를 다시 확인합니다. URL 및 발견 관계가 멱등이므로
-overlap 구간을 다시 읽어도 중복 행은 생기지 않습니다. watermark는 성공한 실행에서만
+흡수하고, overlap은 늦게 노출된 기사를 다시 확인합니다. Iceberg는 canonical URL로 중복을
+확인하므로 overlap 구간을 다시 읽어도 중복 행은 생기지 않습니다. watermark는 성공한 실행에서만
 전진합니다.
 
 ## 아키텍처
@@ -44,7 +43,7 @@ Application ── inbound/outbound ports ── Adapters Outbound
           │
           ▼
 Domain
-  article / collection window / target / run / policies / errors
+  article / collection window / target / policies / errors
 ```
 
 ```text
@@ -93,15 +92,19 @@ uv run playwright install chromium
 cp .env.example .env
 ```
 
-`.env.example`은 로컬 PostgreSQL 포트 `54329`와 `repository=postgres`가 설정돼 있습니다.
-CLI나 Worker를 실행하기 전에 `.env`에 [기사 저장 설정](#기사-저장-설정)을 입력합니다.
+`.env.example`에는 로컬 PostgreSQL 접속 주소와 기본 테이블 `crawl_target`이 설정돼 있습니다.
+CLI나 Worker를 실행하기 전에 [PostgreSQL 접속 설정](#postgresql-접속-설정)을 확인하고,
+`.env`에 [Iceberg 기사 저장 설정](#기사-저장-설정)을 입력합니다.
+기존 로컬·배포 설정을 사용 중이면 환경변수 이름의 접두사를 `ARTICLE_CRAWLING_`으로 변경합니다.
 
-### 2. PostgreSQL 시작 및 migration
+### 2. PostgreSQL 시작 및 스키마 준비
 
 ```bash
-docker compose up -d postgres
-uv run alembic upgrade head
+docker compose up -d --wait postgres
+docker compose exec -T postgres psql -U crawler -d crawling -v ON_ERROR_STOP=1 < sql/postgres/schema.sql
 ```
+
+`schema.sql`은 새 DB에서 한 번 실행합니다. 기존 DB는 [PostgreSQL 스키마 관리](#postgresql-스키마-관리)를 따릅니다.
 
 ### 3. 수집 대상 등록 및 실행
 
@@ -164,37 +167,33 @@ uv run crawlctl import sections.txt --interval 300
 uv run crawlctl update TARGET_UUID --interval 600
 uv run crawlctl run TARGET_UUID
 uv run crawlctl status --target-id TARGET_UUID
-uv run crawlctl recent --target-id TARGET_UUID --limit 20
 uv run crawlctl article ARTICLE_UUID
 ```
 
-`TARGET_UUID`와 `ARTICLE_UUID`에는 조회 결과의 ID를 입력합니다. `recent`는 제목,
-URL, 발행사, 발행·발견 시각과 식별자를 반환합니다. 전체 본문은 `article`에서 조회합니다.
+`TARGET_UUID`에는 수집 대상 ID를, `ARTICLE_UUID`에는 Iceberg에 저장된 기사 ID를 입력합니다.
+`status`는 대상의 현재 상태와 다음 실행 시각을 반환합니다. 전체 본문은 `article`에서 조회합니다.
 명령 결과는 stdout의 JSON으로, 실행 로그는 stderr로 출력합니다.
 
 cron 같은 외부 스케줄러에서는 `uv run crawlctl run-due`를 반복 실행합니다. 한 번에
-`CRAWLING_MCP_WORKER_BATCH_SIZE` 범위의 수집 대상을 처리하고 종료합니다. 결과에는
+`ARTICLE_CRAWLING_WORKER_BATCH_SIZE` 범위의 수집 대상을 처리하고 종료합니다. 결과에는
 완료된 대상이 들어가고 실패한 대상은 `crawlctl status`와 로그에서 확인할 수 있습니다.
-기존 환경변수 접두사 `CRAWLING_MCP_`는 설치와 배포 설정 호환성을 위해 유지합니다.
 
 ## 동작 과정
 
 1. Worker가 `FOR UPDATE SKIP LOCKED`로 due target 한 건을 claim합니다.
-2. 이전 Worker가 남긴 `RUNNING` 기록을 `lease_expired`로 정리합니다.
-3. target watermark, lag, overlap으로 이번 `CollectionWindow`를 계산합니다.
-4. 실행 중 lease를 주기의 약 1/3 간격으로 갱신합니다.
-5. 기본 `auto` 모드는 HTTP부터 시도합니다. 페이지가 JavaScript 렌더링을 요구하거나
+2. target watermark, lag, overlap으로 이번 `CollectionWindow`를 계산합니다.
+3. 실행 중 lease를 주기의 약 1/3 간격으로 갱신합니다.
+4. 기본 `auto` 모드는 HTTP부터 시도합니다. 페이지가 JavaScript 렌더링을 요구하거나
    기사 본문을 추출할 수 없으면 Playwright Chromium에서 해당 URL을 다시 읽습니다.
    `http`는 HTTP만 사용하고 `browser`는 Chromium으로 시작합니다.
-6. `ArticleExtractor`가 JSON-LD, OpenGraph, semantic article에서 후보를 추출합니다.
-7. `published_at`이 윈도우 밖이거나 timezone이 없으면 건너뜁니다.
-8. canonical URL로 잠금을 잡고 Iceberg에 처음 보는 기사를 저장합니다.
-9. `ARTICLE_DISCOVERY`에 수집 대상, 기사 ID, canonical URL과 발견 시각을 기록합니다.
-10. 현재 lease owner만 `CRAWL_RUN` 완료와 watermark 전진을 commit할 수 있습니다.
-11. 실패하면 watermark는 유지하고 exponential backoff 시각을 저장합니다.
+5. `ArticleExtractor`가 JSON-LD, OpenGraph, semantic article에서 후보를 추출합니다.
+6. `published_at`이 윈도우 밖이거나 timezone이 없으면 건너뜁니다.
+7. canonical URL로 잠금을 잡고 Iceberg에 처음 보는 기사를 저장합니다.
+8. 현재 lease 소유자가 성공 시 대상의 다음 실행 시각과 watermark를 갱신합니다. 실패하면
+   watermark를 유지하고 exponential backoff로 계산한 재시도 시각을 저장합니다.
 
-한 target의 실패는 다음 target 실행을 중단하지 않습니다. lease를 잃은 오래된 Worker는 새
-소유자의 run이나 watermark를 완료 처리할 수 없습니다.
+한 target의 실패는 다음 target 실행을 중단하지 않습니다. 실행별 집계는 Worker 로그와
+`crawlctl run`·`run-due`의 실행 결과에서 확인할 수 있습니다.
 
 ## 기사 저장 설정
 
@@ -202,13 +201,13 @@ Iceberg REST 카탈로그는 테이블 메타데이터를 관리하고, Garage�
 
 | `.env` 키 | 역할 |
 | --- | --- |
-| `CRAWLING_MCP_ICEBERG_CATALOG_URI` | Iceberg REST 카탈로그 주소 |
-| `CRAWLING_MCP_ICEBERG_WAREHOUSE` | REST 카탈로그의 warehouse 식별자 또는 경로 |
-| `CRAWLING_MCP_ICEBERG_TABLE` | 테이블 식별자. 예를 들어 `news.crawled_article` |
-| `CRAWLING_MCP_ICEBERG_TABLE_LOCATION` | 선택 사항. 예를 들어 `s3://warehouse/news/crawled_article` |
-| `CRAWLING_MCP_ICEBERG_S3_ENDPOINT` | Garage S3 API 주소 |
-| `CRAWLING_MCP_ICEBERG_S3_REGION` | Garage의 S3 리전 |
-| `CRAWLING_MCP_ICEBERG_S3_ACCESS_KEY_ID`, `CRAWLING_MCP_ICEBERG_S3_SECRET_ACCESS_KEY` | 해당 버킷을 사용할 Garage 자격 증명 |
+| `ARTICLE_CRAWLING_ICEBERG_CATALOG_URI` | Iceberg REST 카탈로그 주소 |
+| `ARTICLE_CRAWLING_ICEBERG_WAREHOUSE` | REST 카탈로그의 warehouse 식별자 또는 경로 |
+| `ARTICLE_CRAWLING_ICEBERG_TABLE` | 테이블 식별자. 예를 들어 `news.crawled_article` |
+| `ARTICLE_CRAWLING_ICEBERG_TABLE_LOCATION` | 선택 사항. 예를 들어 `s3://warehouse/news/crawled_article` |
+| `ARTICLE_CRAWLING_ICEBERG_S3_ENDPOINT` | Garage S3 API 주소 |
+| `ARTICLE_CRAWLING_ICEBERG_S3_REGION` | Garage의 S3 리전 |
+| `ARTICLE_CRAWLING_ICEBERG_S3_ACCESS_KEY_ID`, `ARTICLE_CRAWLING_ICEBERG_S3_SECRET_ACCESS_KEY` | 해당 버킷을 사용할 Garage 자격 증명 |
 
 기존 테이블은 카탈로그에 등록된 위치를 사용합니다. `TABLE_LOCATION`을 지정하면 첫 기사
 저장 시 지정 경로에 테이블을 만들 수 있습니다. 카탈로그 namespace와 Garage 버킷은
@@ -216,30 +215,68 @@ Iceberg REST 카탈로그는 테이블 메타데이터를 관리하고, Garage�
 문자열 `id`, `canonical_url`, `title`, `content`, `reporter`, `publisher`와 UTC 타임스탬프
 `published_at`을 저장합니다.
 
-Iceberg 쓰기가 성공한 뒤 PostgreSQL 발견 기록을 커밋합니다. 상태 커밋 실패로 같은 기사를 재처리할 경우 canonical URL을 기준으로 기존 기사 행을 재사용합니다.
+Iceberg에 저장한 뒤 대상 상태 갱신에 실패하면, 재처리 시 canonical URL을 기준으로 기존 기사 행을 재사용합니다.
 
-## PostgreSQL schema
+## PostgreSQL 접속 설정
 
-- `CRAWL_TARGET`은 URL, 주기, crawl 옵션, retry/lease, watermark/lag/overlap을 저장합니다.
-- `ARTICLE_DISCOVERY`는 수집 대상별 기사 ID, canonical URL, 발견 시각을 저장합니다.
-- `CRAWL_RUN`은 실행 상태, 시작·종료 시각과 방문·발견·삽입·중복·실패 건수를 저장합니다.
+호스트에서 `crawlctl`이나 Worker를 실행할 때는 프로젝트 루트의 `.env`에 다음과 같이 설정합니다.
 
-PostgreSQL 18의 `uuidv7()`이 수집 대상과 실행 ID를 생성합니다. Iceberg 기사 ID는
-canonical URL에서 파생한 UUIDv5입니다. `20260817_03`은 이전 발견 관계와 실행 건수를
-새 스키마로 옮깁니다. `20261129_04`는 기존 PostgreSQL 기사 테이블이 있으면 발견 기록에
-URL을 채우고 기사 테이블에 대한 외래 키를 해제합니다. 이전 기사 본문을 Iceberg에서도
-조회하려면 별도 이관이 필요합니다.
+```dotenv
+ARTICLE_CRAWLING_REPOSITORY=postgres
+ARTICLE_CRAWLING_POSTGRES_DSN=postgresql+asyncpg://crawler:crawler@127.0.0.1:54329/crawling
+ARTICLE_CRAWLING_POSTGRES_TABLE=public.crawl_target
+```
+
+DSN의 `/crawling`은 데이터베이스 이름입니다. `ARTICLE_CRAWLING_POSTGRES_TABLE`은 그 DB 안의
+수집 대상 테이블을 지정합니다. 기본값은 `crawl_target`이며, `news_targets`처럼 테이블명만 쓰거나
+`public.news_targets`처럼 `스키마.테이블명`을 쓸 수 있습니다. 이름에는 소문자, 숫자, 밑줄을
+사용할 수 있고 첫 글자는 소문자 또는 밑줄이어야 합니다.
+
+기본 Docker Compose의 Worker는 `postgres:5432/crawling`으로 접속하고 테이블명은 같은 `.env`에서
+읽습니다. Iceberg의 기사 테이블은 `ARTICLE_CRAWLING_ICEBERG_TABLE`로 별도로 지정합니다.
+
+## PostgreSQL 스키마 관리
+
+PostgreSQL은 수집 대상 테이블 하나에 URL, 수집 주기, 다음 실행 시각, 재시도 상태를 저장합니다.
+PostgreSQL 18의 `uuidv7()`이 수집 대상 ID를 생성합니다. Iceberg 기사 ID는 canonical URL에서
+파생한 UUIDv5입니다.
+
+새 DB에는 [초기 스키마 SQL](sql/postgres/schema.sql)을 한 번 적용합니다. 지정한 테이블은 CLI나
+Worker를 시작하기 전에 준비합니다.
+
+예를 들어 초기 SQL로 만든 `public.crawl_target`의 이름을 바꿔서 사용할 수 있습니다.
+
+```sql
+ALTER TABLE public.crawl_target RENAME TO news_targets;
+```
+
+```dotenv
+ARTICLE_CRAWLING_POSTGRES_TABLE=public.news_targets
+```
+
+운영 DB의 스키마를 변경할 때는 배포 전에 해당 DB에 변경 SQL을 직접 적용합니다. 새 설치에
+반영하려면 초기 스키마 SQL과 Python의 [테이블 정의](src/crawling_mcp/adapters/outbound/persistence/postgres/schema.py)도 갱신합니다.
+
+기존 DB의 `crawl_target`이 현재 스키마와 같으면 그대로 사용합니다. 새 버전으로 전환한 뒤
+이전 실행 이력과 발견 기록을 삭제하려면 [정리 SQL](sql/postgres/drop_legacy_tables.sql)을 직접 실행합니다.
+이 SQL은 `crawl_run`과 `article_discovery`의 데이터를 삭제하므로 보관할 데이터는 먼저 백업합니다.
+
+`crawl_target`에 watermark, lag, overlap 컬럼이 없는 이전 DB는 과거 리비전이 포함된 커밋
+`465cbcf4dbda4164cfa8e73fad1a3654175e8ad1`에서 대상 DB를 지정해 `uv run alembic upgrade head`를
+한 번 실행한 뒤 전환합니다. 기존 PostgreSQL 기사 본문은 별도 데이터 이관을 통해 Iceberg에서 조회할 수 있습니다.
 
 ## Docker 전체 실행
 
 ```bash
 cp .env.example .env
-docker compose up -d
+docker compose up -d --wait postgres
+docker compose exec -T postgres psql -U crawler -d crawling -v ON_ERROR_STOP=1 < sql/postgres/schema.sql
+docker compose up -d crawler-worker
 docker compose ps
 ```
 
-Compose는 PostgreSQL, 마이그레이션, Worker 순서로 시작합니다. Iceberg REST 카탈로그와
-Garage는 별도로 준비하고, 컨테이너에서 접속 가능한 주소를 `.env`에 설정합니다.
+위 SQL 명령은 새 DB를 준비할 때 한 번 실행합니다. 스키마가 준비되면 Worker를 시작합니다.
+Iceberg REST 카탈로그와 Garage는 별도로 준비하고, 컨테이너에서 접속 가능한 주소를 `.env`에 설정합니다.
 
 개발용 인증 test site는 명시적인 test profile에서만 시작합니다.
 
@@ -292,9 +329,9 @@ uv run pytest
 테스트가 수집 상태 테이블을 초기화하므로 테스트 전용 DB를 사용합니다.
 
 ```bash
-docker compose up -d postgres
-uv run alembic upgrade head
-CRAWLING_MCP_RUN_STORAGE_INTEGRATION=1 \
+docker compose up -d --wait postgres
+docker compose exec -T postgres psql -U crawler -d crawling -v ON_ERROR_STOP=1 < sql/postgres/schema.sql
+ARTICLE_CRAWLING_RUN_STORAGE_INTEGRATION=1 \
   uv run pytest -q -m integration tests/integration/test_postgres_article_discovery.py
 docker compose down
 ```

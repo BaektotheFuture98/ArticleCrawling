@@ -14,13 +14,13 @@ from crawling_mcp.bootstrap.config import IcebergSettings
 def iceberg_settings(tmp_path: Path) -> IcebergSettings:
     env_file = tmp_path / ".env"
     env_file.write_text(
-        "CRAWLING_MCP_ICEBERG_CATALOG_URI=http://catalog.example:8181\n"
-        "CRAWLING_MCP_ICEBERG_WAREHOUSE=s3://warehouse/\n"
-        "CRAWLING_MCP_ICEBERG_TABLE=news.article\n"
-        "CRAWLING_MCP_ICEBERG_S3_ENDPOINT=http://garage.example:3900\n"
-        "CRAWLING_MCP_ICEBERG_S3_REGION=garage\n"
-        "CRAWLING_MCP_ICEBERG_S3_ACCESS_KEY_ID=fixture-key\n"
-        "CRAWLING_MCP_ICEBERG_S3_SECRET_ACCESS_KEY=fixture-secret\n",
+        "ARTICLE_CRAWLING_ICEBERG_CATALOG_URI=http://catalog.example:8181\n"
+        "ARTICLE_CRAWLING_ICEBERG_WAREHOUSE=s3://warehouse/\n"
+        "ARTICLE_CRAWLING_ICEBERG_TABLE=news.article\n"
+        "ARTICLE_CRAWLING_ICEBERG_S3_ENDPOINT=http://garage.example:3900\n"
+        "ARTICLE_CRAWLING_ICEBERG_S3_REGION=garage\n"
+        "ARTICLE_CRAWLING_ICEBERG_S3_ACCESS_KEY_ID=fixture-key\n"
+        "ARTICLE_CRAWLING_ICEBERG_S3_SECRET_ACCESS_KEY=fixture-secret\n",
         encoding="utf-8",
     )
     return IcebergSettings(_env_file=env_file)

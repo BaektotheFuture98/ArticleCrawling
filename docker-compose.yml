@@ -15,22 +15,6 @@ services:
       timeout: 3s
       retries: 20
 
-  migrate:
-    build:
-      context: .
-    entrypoint: ["/app/.venv/bin/alembic", "upgrade", "head"]
-    env_file:
-      - path: .env.example
-        required: true
-      - path: .env
-        required: false
-    environment:
-      CRAWLING_MCP_REPOSITORY: postgres
-      CRAWLING_MCP_POSTGRES_DSN: postgresql+asyncpg://crawler:crawler@postgres:5432/crawling
-    depends_on:
-      postgres:
-        condition: service_healthy
-
   crawler-worker:
     build:
       context: .
@@ -41,16 +25,16 @@ services:
       - path: .env
         required: false
     environment:
-      CRAWLING_MCP_REPOSITORY: postgres
-      CRAWLING_MCP_POSTGRES_DSN: postgresql+asyncpg://crawler:crawler@postgres:5432/crawling
-      CRAWLING_MCP_ALLOW_PRIVATE_NETWORKS: "false"
+      ARTICLE_CRAWLING_REPOSITORY: postgres
+      ARTICLE_CRAWLING_POSTGRES_DSN: postgresql+asyncpg://crawler:crawler@postgres:5432/crawling
+      ARTICLE_CRAWLING_ALLOW_PRIVATE_NETWORKS: "false"
     volumes:
       - auth-data:/app/data/auth
       - failures-data:/app/data/failures
       - screenshots-data:/app/data/screenshots
     depends_on:
-      migrate:
-        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
 
   test-site:
     profiles: ["test"]

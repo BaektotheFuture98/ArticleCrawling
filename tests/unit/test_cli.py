@@ -82,3 +82,6 @@ async def test_cli_update_preserves_and_explicitly_clears_auth_profile(
     )
     assert isinstance(updated, CrawlTarget) and updated.auth_profile == "reader"
     assert isinstance(cleared, CrawlTarget) and cleared.auth_profile is None
+
+    status = await cli.execute(parser.parse_args(["status", "--target-id", target_id]), settings)
+    assert status == [cleared]

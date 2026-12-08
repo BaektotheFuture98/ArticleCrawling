@@ -6,9 +6,7 @@ import pytest
 
 from crawling_mcp.adapters.outbound.persistence.monitoring_memory import InMemoryMonitoringStore
 from crawling_mcp.domain.articles import ArticleCandidate
-from crawling_mcp.domain.collection import ArticleDiscoveryCreate
-from crawling_mcp.domain.enums import CrawlJobStatus
-from crawling_mcp.domain.monitoring import CrawlRunCreate, CrawlTargetCreate
+from crawling_mcp.domain.monitoring import CrawlTargetCreate
 
 
 @pytest.mark.asyncio
@@ -114,43 +112,6 @@ async def test_stale_lease_owner_cannot_renew_or_finalize_target() -> None:
 
 
 @pytest.mark.asyncio
-async def test_article_and_discovery_summary_keep_body_separate() -> None:
-    store = InMemoryMonitoringStore()
-    now = datetime(2026, 8, 10, 1, 0, tzinfo=UTC)
-    async with store() as uow:
-        target = await uow.targets.create(
-            CrawlTargetCreate(url="https://example.com", interval_seconds=60)
-        )
-        insertion = await uow.articles.insert_or_get(
-            ArticleCandidate(url="https://example.com/a", title="A", content="large body")
-        )
-        article = insertion.article
-        assert await uow.discoveries.record(
-            ArticleDiscoveryCreate(
-                article_id=article.id,
-                canonical_url=article.url,
-                target_id=target.id,
-                discovered_at=now,
-            )
-        )
-        assert not await uow.discoveries.record(
-            ArticleDiscoveryCreate(
-                article_id=article.id,
-                canonical_url=article.url,
-                target_id=target.id,
-                discovered_at=now + timedelta(seconds=1),
-            )
-        )
-        recent = await uow.discoveries.list_recent(target_id=target.id)
-
-    assert recent[0].article_id == article.id
-    assert "content" not in recent[0].model_dump()
-    async with store() as uow:
-        stored = await uow.articles.get_by_id(article.id)
-    assert stored is not None and stored.content == "large body"
-
-
-@pytest.mark.asyncio
 async def test_insert_or_get_reuses_article_identity_for_one_url() -> None:
     store = InMemoryMonitoringStore()
     candidate = ArticleCandidate(url="https://example.com/a", title="A", content="body")
@@ -166,54 +127,3 @@ async def test_insert_or_get_reuses_article_identity_for_one_url() -> None:
     assert first.article.id == second.article.id
     assert len(store._articles) == 1
     assert second.article.content == "body"
-
-
-@pytest.mark.asyncio
-async def test_crawl_run_repository_orders_latest_status() -> None:
-    store = InMemoryMonitoringStore()
-    now = datetime(2026, 8, 10, 1, 0, tzinfo=UTC)
-    async with store() as uow:
-        target = await uow.targets.create(
-            CrawlTargetCreate(url="https://example.com", interval_seconds=60)
-        )
-        first = await uow.runs.create(CrawlRunCreate(target_id=target.id, started_at=now))
-        second = await uow.runs.create(
-            CrawlRunCreate(target_id=target.id, started_at=now + timedelta(seconds=1))
-        )
-        assert await uow.runs.save_terminal(
-            second.model_copy(update={"status": CrawlJobStatus.COMPLETED})
-        )
-        latest = await uow.runs.latest(target_id=target.id, limit=1)
-
-    assert first.id != second.id
-    assert latest[0].id == second.id
-
-
-@pytest.mark.asyncio
-async def test_stale_running_runs_are_failed_and_cannot_be_overwritten() -> None:
-    store = InMemoryMonitoringStore()
-    now = datetime(2026, 8, 10, 1, 0, tzinfo=UTC)
-    async with store() as uow:
-        target = await uow.targets.create(
-            CrawlTargetCreate(url="https://example.com", interval_seconds=60)
-        )
-        stale = await uow.runs.create(CrawlRunCreate(target_id=target.id, started_at=now))
-        reconciled = await uow.runs.fail_running(
-            target.id,
-            completed_at=now + timedelta(seconds=60),
-            error="lease_expired",
-        )
-        overwritten = await uow.runs.save_terminal(
-            stale.model_copy(
-                update={
-                    "status": CrawlJobStatus.COMPLETED,
-                    "completed_at": now + timedelta(seconds=61),
-                }
-            )
-        )
-        latest = await uow.runs.latest(target_id=target.id)
-
-    assert reconciled == 1
-    assert not overwritten
-    assert latest[0].status is CrawlJobStatus.FAILED
-    assert latest[0].error == "lease_expired"

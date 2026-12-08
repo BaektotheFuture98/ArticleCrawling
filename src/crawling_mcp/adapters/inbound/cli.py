@@ -59,13 +59,9 @@ def build_parser() -> argparse.ArgumentParser:
     run = commands.add_parser("run", help="Run one registered target now")
     run.add_argument("target_id", type=UUID)
     commands.add_parser("run-due", help="Run one bounded batch of scheduled targets")
-    for name, help_text in (
-        ("status", "List recent collection runs"),
-        ("recent", "List recent article metadata"),
-    ):
-        query = commands.add_parser(name, help=help_text)
-        query.add_argument("--target-id", type=UUID)
-        query.add_argument("--limit", type=int, default=50)
+    status = commands.add_parser("status", help="Show current collection target state")
+    status.add_argument("--target-id", type=UUID)
+    status.add_argument("--limit", type=int, default=50)
     article = commands.add_parser("article", help="Read one article, including its body")
     article.add_argument("article_id", type=UUID)
     auth = commands.add_parser("validate-session", help="Check an authentication profile")
@@ -112,8 +108,6 @@ async def execute(arguments: argparse.Namespace, settings: Settings) -> object:
                 return await queries.list_targets(**options)
             case "status":
                 return await queries.get_crawl_status(**options)
-            case "recent":
-                return await queries.get_recent_articles(**options)
             case "article":
                 article = await queries.get_article(arguments.article_id)
                 if article is None:

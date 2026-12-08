@@ -11,13 +11,7 @@ from crawling_mcp.domain.articles import (
     ArticleCandidate,
     ArticleInsertResult,
 )
-from crawling_mcp.domain.collection import (
-    ArticleDiscovery,
-    ArticleDiscoveryCreate,
-    ArticleDiscoverySummary,
-)
-from crawling_mcp.domain.enums import CrawlJobStatus
-from crawling_mcp.domain.monitoring import CrawlRun, CrawlRunCreate, CrawlTarget, CrawlTargetCreate
+from crawling_mcp.domain.monitoring import CrawlTarget, CrawlTargetCreate
 
 
 class _Targets:
@@ -197,14 +191,6 @@ class _Articles:
     def __init__(self, store: InMemoryMonitoringStore) -> None:
         self._store = store
 
-    async def find_metadata_by_urls(self, urls: list[str]) -> dict[str, Article]:
-        requested = set(urls)
-        return {
-            article.url: article.model_copy(update={"content": ""})
-            for article in self._store._articles.values()
-            if article.url in requested
-        }
-
     async def close(self) -> None:
         return None
 
@@ -223,97 +209,15 @@ class _Articles:
         return ArticleInsertResult(article=article.model_copy(deep=True), inserted=True)
 
 
-class _Discoveries:
-    def __init__(self, store: InMemoryMonitoringStore) -> None:
-        self._store = store
-
-    async def record(self, value: ArticleDiscoveryCreate) -> bool:
-        key = (value.target_id, value.article_id)
-        if key in self._store._discoveries:
-            return False
-        self._store._discoveries[key] = ArticleDiscovery.model_validate(value.model_dump())
-        return True
-
-    async def list_recent(
-        self, *, target_id: UUID | None = None, limit: int = 50
-    ) -> builtins.list[ArticleDiscoverySummary]:
-        discoveries = [
-            item
-            for item in self._store._discoveries.values()
-            if target_id is None or item.target_id == target_id
-        ]
-        discoveries.sort(key=lambda item: item.discovered_at, reverse=True)
-        return [self._summary(item) for item in discoveries[:limit]]
-
-    def _summary(self, discovery: ArticleDiscovery) -> ArticleDiscoverySummary:
-        article = self._store._articles[discovery.article_id]
-        return ArticleDiscoverySummary(
-            article_id=discovery.article_id,
-            target_id=discovery.target_id,
-            title=article.title,
-            publisher=article.publisher,
-            url=article.url,
-            published_at=article.published_at,
-            discovered_at=discovery.discovered_at,
-        )
-
-
-class _Runs:
-    def __init__(self, store: InMemoryMonitoringStore) -> None:
-        self._store = store
-
-    async def create(self, value: CrawlRunCreate) -> CrawlRun:
-        run = CrawlRun(id=uuid4(), **value.model_dump())
-        self._store._runs[run.id] = run
-        return run.model_copy(deep=True)
-
-    async def save_terminal(self, run: CrawlRun) -> bool:
-        current = self._store._runs.get(run.id)
-        if current is None or current.status is not CrawlJobStatus.RUNNING:
-            return False
-        self._store._runs[run.id] = run.model_copy(deep=True)
-        return True
-
-    async def fail_running(self, target_id: UUID, *, completed_at: datetime, error: str) -> int:
-        changed = 0
-        for run_id, run in list(self._store._runs.items()):
-            if run.target_id != target_id or run.status is not CrawlJobStatus.RUNNING:
-                continue
-            self._store._runs[run_id] = run.model_copy(
-                update={
-                    "status": CrawlJobStatus.FAILED,
-                    "completed_at": completed_at,
-                    "error": error,
-                }
-            )
-            changed += 1
-        return changed
-
-    async def latest(
-        self, *, target_id: UUID | None = None, limit: int = 50
-    ) -> builtins.list[CrawlRun]:
-        runs = [
-            item
-            for item in self._store._runs.values()
-            if target_id is None or item.target_id == target_id
-        ]
-        runs.sort(key=lambda item: item.started_at, reverse=True)
-        return [item.model_copy(deep=True) for item in runs[:limit]]
-
-
 class InMemoryMonitoringStore:
     """Concurrency-safe monitoring UoW used by tests and non-worker composition."""
 
     def __init__(self) -> None:
         self._targets: dict[UUID, CrawlTarget] = {}
         self._articles: dict[UUID, Article] = {}
-        self._discoveries: dict[tuple[UUID, UUID], ArticleDiscovery] = {}
-        self._runs: dict[UUID, CrawlRun] = {}
         self._lock = asyncio.Lock()
         self.targets = _Targets(self)
         self.articles = _Articles(self)
-        self.discoveries = _Discoveries(self)
-        self.runs = _Runs(self)
 
     def __call__(self) -> InMemoryMonitoringStore:
         return self

@@ -16,10 +16,9 @@ from crawling_mcp.application.ports.outbound.monitoring import (
     MonitoringUnitOfWorkFactory,
     TargetRepository,
 )
-from crawling_mcp.domain.collection import ArticleDiscoveryCreate, DiscoveryWindowPolicy
-from crawling_mcp.domain.enums import CrawlJobStatus
+from crawling_mcp.domain.collection import DiscoveryWindowPolicy
 from crawling_mcp.domain.models import CrawlExecution, PageItem, PageSnapshot, utc_now
-from crawling_mcp.domain.monitoring import CollectionResult, CrawlRun, CrawlRunCreate, CrawlTarget
+from crawling_mcp.domain.monitoring import CollectionResult, CrawlTarget
 from crawling_mcp.domain.policies import normalize_url
 
 
@@ -95,18 +94,13 @@ class ArticleCollectionService:
                 or current.lease_expires_at is None
                 or current.lease_expires_at <= self._clock()
             ):
-                raise LeaseLostError("target lease was lost before storing a discovery")
+                raise LeaseLostError("target lease was lost before collecting articles")
 
+        run_id = uuid4()
         started_at = self._clock()
         window = self._window_policy.calculate(target=target, now=started_at)
         async with self._uow_factory() as uow:
             await require_lease(uow.targets)
-            await uow.runs.fail_running(
-                target.id,
-                completed_at=started_at,
-                error="lease_expired",
-            )
-            run = await uow.runs.create(CrawlRunCreate(target_id=target.id, started_at=started_at))
             await uow.commit()
 
         counters = {"discovered": 0, "inserted": 0, "duplicate": 0}
@@ -139,7 +133,7 @@ class ArticleCollectionService:
                 self._log.warning(
                     "article_extraction_failed",
                     target_id=str(target.id),
-                    crawl_run_id=str(run.id),
+                    crawl_run_id=str(run_id),
                     url=snapshot.url,
                     extractor=extractor.name,
                     error_type=type(error).__name__,
@@ -157,14 +151,6 @@ class ArticleCollectionService:
                         await require_lease(uow.targets)
                         await uow.lock_article(canonical)
                         insertion = await uow.articles.insert_or_get(normalized)
-                        await uow.discoveries.record(
-                            ArticleDiscoveryCreate(
-                                target_id=target.id,
-                                article_id=insertion.article.id,
-                                canonical_url=canonical,
-                                discovered_at=self._clock(),
-                            )
-                        )
                         await uow.commit()
                 except Exception:
                     await release(canonical)
@@ -174,7 +160,7 @@ class ArticleCollectionService:
                     counters["inserted" if insertion.inserted else "duplicate"] += 1
 
         execution = CrawlExecution(
-            job_id=run.id,
+            job_id=run_id,
             persist_result=False,
             collect_items=False,
             page_handler=observe,
@@ -183,7 +169,7 @@ class ArticleCollectionService:
         self._log.info(
             "article_collection_started",
             target_id=str(target.id),
-            crawl_run_id=str(run.id),
+            crawl_run_id=str(run_id),
             window_start=window.start.isoformat(),
             window_end=window.end.isoformat(),
         )
@@ -205,17 +191,6 @@ class ArticleCollectionService:
             failed_pages = crawl_result.failed_pages + extraction_failures
             if failed_pages:
                 raise IncompleteCollectionError(failed_pages)
-            completed = run.model_copy(
-                update={
-                    "status": CrawlJobStatus.COMPLETED,
-                    "visited_pages": crawl_result.visited_pages,
-                    "discovered_articles": counters["discovered"],
-                    "inserted_articles": counters["inserted"],
-                    "duplicate_articles": counters["duplicate"],
-                    "failed_pages": failed_pages,
-                    "completed_at": completed_at,
-                }
-            )
             async with self._uow_factory() as uow:
                 target_finalized = await uow.targets.mark_succeeded(
                     target.id,
@@ -226,12 +201,10 @@ class ArticleCollectionService:
                 )
                 if not target_finalized:
                     raise LeaseLostError("target lease was lost before completion")
-                if not await uow.runs.save_terminal(completed):
-                    raise LeaseLostError("crawl run was already finalized")
                 await uow.commit()
             result = CollectionResult(
                 target_id=target.id,
-                crawl_run_id=run.id,
+                crawl_run_id=run_id,
                 visited_pages=crawl_result.visited_pages,
                 discovered_articles=counters["discovered"],
                 inserted_articles=counters["inserted"],
@@ -245,13 +218,14 @@ class ArticleCollectionService:
             )
             return result
         except Exception as error:
-            await self._record_failure(target, run, error, lease_owner=lease_owner)
+            await self._record_failure(target, error, lease_owner=lease_owner)
             self._log.error(
                 "article_collection_failed",
                 target_id=str(target.id),
-                crawl_run_id=str(run.id),
+                crawl_run_id=str(run_id),
                 duration=time.perf_counter() - timer,
                 error_type=type(error).__name__,
+                failed_pages=getattr(error, "failed_pages", None),
             )
             raise
         finally:
@@ -262,7 +236,6 @@ class ArticleCollectionService:
     async def _record_failure(
         self,
         target: CrawlTarget,
-        run: CrawlRun,
         error: Exception,
         *,
         lease_owner: str,
@@ -274,24 +247,13 @@ class ArticleCollectionService:
             max_seconds=self._retry_max_seconds,
         )
         async with self._uow_factory() as uow:
-            target_finalized = await uow.targets.mark_failed(
+            await uow.targets.mark_failed(
                 target.id,
                 lease_owner=lease_owner,
                 failed_at=failed_at,
                 error=type(error).__name__,
                 next_retry_at=failed_at + timedelta(seconds=delay),
             )
-            if target_finalized:
-                await uow.runs.save_terminal(
-                    run.model_copy(
-                        update={
-                            "status": CrawlJobStatus.FAILED,
-                            "failed_pages": getattr(error, "failed_pages", 1),
-                            "completed_at": failed_at,
-                            "error": type(error).__name__,
-                        }
-                    )
-                )
             await uow.commit()
 
     async def _heartbeat_lease(

@@ -8,13 +8,10 @@ import pytest
 from crawling_mcp.adapters.outbound.persistence.monitoring_memory import InMemoryMonitoringStore
 from crawling_mcp.application.collection_query_service import CollectionQueryService
 from crawling_mcp.domain.articles import ArticleCandidate
-from crawling_mcp.domain.collection import ArticleDiscoveryCreate
-from crawling_mcp.domain.enums import CrawlJobStatus, CrawlMode
+from crawling_mcp.domain.enums import CrawlMode
 from crawling_mcp.domain.monitoring import (
     CollectionResult,
     ConfigureTargetRequest,
-    CrawlRun,
-    CrawlRunCreate,
 )
 
 
@@ -52,12 +49,9 @@ async def test_configure_target_creates_and_updates_discovery_fields() -> None:
 
 
 @pytest.mark.asyncio
-async def test_discovery_summary_excludes_content_and_article_detail_is_explicit() -> None:
+async def test_article_detail_reads_content_from_article_repository() -> None:
     store = InMemoryMonitoringStore()
     service = CollectionQueryService(uow_factory=store, monitoring=Runner())
-    target = await service.configure_target(
-        ConfigureTargetRequest(url="https://example.com", interval_seconds=60)
-    )
     now = datetime(2026, 8, 10, tzinfo=UTC)
     async with store() as uow:
         insertion = await uow.articles.insert_or_get(
@@ -68,33 +62,7 @@ async def test_discovery_summary_excludes_content_and_article_detail_is_explicit
                 published_at=now,
             )
         )
-        await uow.discoveries.record(
-            ArticleDiscoveryCreate(
-                target_id=target.id,
-                article_id=insertion.article.id,
-                canonical_url=insertion.article.url,
-                discovered_at=now,
-            )
-        )
-        run = await uow.runs.create(CrawlRunCreate(target_id=target.id, started_at=now))
-        assert await uow.runs.save_terminal(
-            CrawlRun(
-                id=run.id,
-                target_id=target.id,
-                status=CrawlJobStatus.COMPLETED,
-                visited_pages=100,
-                discovered_articles=1,
-                inserted_articles=1,
-                started_at=now,
-                completed_at=now,
-            )
-        )
 
-    recent = await service.get_recent_articles(target_id=target.id, limit=1)
-    status = await service.get_crawl_status(target_id=target.id, limit=10)
     detail = await service.get_article(insertion.article.id)
 
-    assert len(recent) == 1
-    assert "content" not in recent[0].model_dump()
-    assert status[0].inserted_articles == 1
     assert detail is not None and detail.content == "large body"

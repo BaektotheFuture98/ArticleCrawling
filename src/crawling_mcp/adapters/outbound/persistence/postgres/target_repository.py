@@ -9,7 +9,6 @@ from sqlalchemy.dialects.postgresql import Insert, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from crawling_mcp.adapters.outbound.persistence.postgres.mapping import target_from_row
-from crawling_mcp.adapters.outbound.persistence.postgres.schema import crawl_target
 from crawling_mcp.domain.monitoring import CrawlTarget, CrawlTargetCreate
 
 
@@ -34,12 +33,12 @@ def _options(value: CrawlTarget | CrawlTargetCreate) -> dict[str, object]:
 class PostgresTargetRepository:
     """SQLAlchemy async adapter for targets, schedules, retries, and leases."""
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(self, session: AsyncSession, table: sa.Table) -> None:
         self._session = session
+        self._table = table
 
-    @staticmethod
-    def _insert(target: CrawlTargetCreate) -> Insert:
-        return insert(crawl_target).values(
+    def _insert(self, target: CrawlTargetCreate) -> Insert:
+        return insert(self._table).values(
             url=target.url,
             interval_seconds=target.interval_seconds,
             enabled=target.enabled,
@@ -51,24 +50,24 @@ class PostgresTargetRepository:
         )
 
     async def create(self, target: CrawlTargetCreate) -> CrawlTarget:
-        statement = self._insert(target).returning(crawl_target)
+        statement = self._insert(target).returning(self._table)
         row = (await self._session.execute(statement)).mappings().one()
         return target_from_row(row)
 
     async def create_or_get(self, target: CrawlTargetCreate) -> CrawlTarget:
         statement = (
             self._insert(target)
-            .on_conflict_do_nothing(index_elements=[crawl_target.c.url])
-            .returning(crawl_target)
+            .on_conflict_do_nothing(index_elements=[self._table.c.url])
+            .returning(self._table)
         )
         row = (await self._session.execute(statement)).mappings().one_or_none()
         if row is None:
-            existing = sa.select(crawl_target).where(crawl_target.c.url == target.url)
+            existing = sa.select(self._table).where(self._table.c.url == target.url)
             row = (await self._session.execute(existing)).mappings().one()
         return target_from_row(row)
 
     async def get(self, target_id: UUID, *, for_update: bool = False) -> CrawlTarget | None:
-        statement = sa.select(crawl_target).where(crawl_target.c.id == target_id)
+        statement = sa.select(self._table).where(self._table.c.id == target_id)
         if for_update:
             statement = statement.with_for_update()
         row = (await self._session.execute(statement)).mappings().one_or_none()
@@ -77,16 +76,16 @@ class PostgresTargetRepository:
     async def list(
         self, *, enabled: bool | None = None, limit: int = 100
     ) -> builtins.list[CrawlTarget]:
-        statement = sa.select(crawl_target).order_by(crawl_target.c.created_at).limit(limit)
+        statement = sa.select(self._table).order_by(self._table.c.created_at).limit(limit)
         if enabled is not None:
-            statement = statement.where(crawl_target.c.enabled.is_(enabled))
+            statement = statement.where(self._table.c.enabled.is_(enabled))
         rows = (await self._session.execute(statement)).mappings().all()
         return [target_from_row(row) for row in rows]
 
     async def save(self, target: CrawlTarget) -> CrawlTarget:
         statement = (
-            sa.update(crawl_target)
-            .where(crawl_target.c.id == target.id)
+            sa.update(self._table)
+            .where(self._table.c.id == target.id)
             .values(
                 url=target.url,
                 interval_seconds=target.interval_seconds,
@@ -100,7 +99,7 @@ class PostgresTargetRepository:
                 discovery_lag_seconds=target.discovery_lag_seconds,
                 discovery_overlap_seconds=target.discovery_overlap_seconds,
             )
-            .returning(crawl_target)
+            .returning(self._table)
         )
         row = (await self._session.execute(statement)).mappings().one()
         return target_from_row(row)
@@ -114,20 +113,20 @@ class PostgresTargetRepository:
         lease_seconds: int,
     ) -> builtins.list[CrawlTarget]:
         due_at = sa.case(
-            (crawl_target.c.next_retry_at.is_not(None), crawl_target.c.next_retry_at),
-            else_=crawl_target.c.next_crawl_at,
+            (self._table.c.next_retry_at.is_not(None), self._table.c.next_retry_at),
+            else_=self._table.c.next_crawl_at,
         )
         statement = (
-            sa.select(crawl_target.c.id)
+            sa.select(self._table.c.id)
             .where(
-                crawl_target.c.enabled.is_(True),
+                self._table.c.enabled.is_(True),
                 sa.or_(
-                    crawl_target.c.lease_expires_at.is_(None),
-                    crawl_target.c.lease_expires_at <= now,
+                    self._table.c.lease_expires_at.is_(None),
+                    self._table.c.lease_expires_at <= now,
                 ),
                 sa.or_(due_at.is_(None), due_at <= now),
             )
-            .order_by(due_at.asc().nullsfirst(), crawl_target.c.created_at)
+            .order_by(due_at.asc().nullsfirst(), self._table.c.created_at)
             .limit(limit)
             .with_for_update(skip_locked=True)
         )
@@ -135,14 +134,14 @@ class PostgresTargetRepository:
         if not ids:
             return []
         update = (
-            sa.update(crawl_target)
-            .where(crawl_target.c.id.in_(ids))
+            sa.update(self._table)
+            .where(self._table.c.id.in_(ids))
             .values(
                 lease_owner=lease_owner,
                 lease_expires_at=now + timedelta(seconds=lease_seconds),
                 updated_at=now,
             )
-            .returning(crawl_target)
+            .returning(self._table)
         )
         rows = (await self._session.execute(update)).mappings().all()
         by_id = {row["id"]: target_from_row(row) for row in rows}
@@ -158,28 +157,28 @@ class PostgresTargetRepository:
         force: bool,
     ) -> CrawlTarget | None:
         due_at = sa.case(
-            (crawl_target.c.next_retry_at.is_not(None), crawl_target.c.next_retry_at),
-            else_=crawl_target.c.next_crawl_at,
+            (self._table.c.next_retry_at.is_not(None), self._table.c.next_retry_at),
+            else_=self._table.c.next_crawl_at,
         )
         conditions = [
-            crawl_target.c.id == target_id,
-            crawl_target.c.enabled.is_(True),
+            self._table.c.id == target_id,
+            self._table.c.enabled.is_(True),
             sa.or_(
-                crawl_target.c.lease_expires_at.is_(None),
-                crawl_target.c.lease_expires_at <= now,
+                self._table.c.lease_expires_at.is_(None),
+                self._table.c.lease_expires_at <= now,
             ),
         ]
         if not force:
             conditions.append(sa.or_(due_at.is_(None), due_at <= now))
         selected = (
             await self._session.execute(
-                sa.select(crawl_target.c.id).where(*conditions).with_for_update(skip_locked=True)
+                sa.select(self._table.c.id).where(*conditions).with_for_update(skip_locked=True)
             )
         ).scalar_one_or_none()
         if selected is None:
             exists = (
                 await self._session.execute(
-                    sa.select(crawl_target.c.id).where(crawl_target.c.id == target_id)
+                    sa.select(self._table.c.id).where(self._table.c.id == target_id)
                 )
             ).scalar_one_or_none()
             if exists is None:
@@ -188,14 +187,14 @@ class PostgresTargetRepository:
         row = (
             (
                 await self._session.execute(
-                    sa.update(crawl_target)
-                    .where(crawl_target.c.id == target_id)
+                    sa.update(self._table)
+                    .where(self._table.c.id == target_id)
                     .values(
                         lease_owner=lease_owner,
                         lease_expires_at=now + timedelta(seconds=lease_seconds),
                         updated_at=now,
                     )
-                    .returning(crawl_target)
+                    .returning(self._table)
                 )
             )
             .mappings()
@@ -213,11 +212,11 @@ class PostgresTargetRepository:
         discovery_watermark_at: datetime,
     ) -> bool:
         updated = await self._session.execute(
-            sa.update(crawl_target)
+            sa.update(self._table)
             .where(
-                crawl_target.c.id == target_id,
-                crawl_target.c.lease_owner == lease_owner,
-                crawl_target.c.lease_expires_at > crawled_at,
+                self._table.c.id == target_id,
+                self._table.c.lease_owner == lease_owner,
+                self._table.c.lease_expires_at > crawled_at,
             )
             .values(
                 last_crawled_at=crawled_at,
@@ -225,12 +224,12 @@ class PostgresTargetRepository:
                 discovery_watermark_at=sa.case(
                     (
                         sa.or_(
-                            crawl_target.c.discovery_watermark_at.is_(None),
-                            crawl_target.c.discovery_watermark_at < discovery_watermark_at,
+                            self._table.c.discovery_watermark_at.is_(None),
+                            self._table.c.discovery_watermark_at < discovery_watermark_at,
                         ),
                         discovery_watermark_at,
                     ),
-                    else_=crawl_target.c.discovery_watermark_at,
+                    else_=self._table.c.discovery_watermark_at,
                 ),
                 failure_count=0,
                 last_error=None,
@@ -239,7 +238,7 @@ class PostgresTargetRepository:
                 lease_expires_at=None,
                 updated_at=crawled_at,
             )
-            .returning(crawl_target.c.id)
+            .returning(self._table.c.id)
         )
         return updated.scalar_one_or_none() is not None
 
@@ -252,17 +251,17 @@ class PostgresTargetRepository:
         lease_seconds: int,
     ) -> bool:
         updated = await self._session.execute(
-            sa.update(crawl_target)
+            sa.update(self._table)
             .where(
-                crawl_target.c.id == target_id,
-                crawl_target.c.lease_owner == lease_owner,
-                crawl_target.c.lease_expires_at > now,
+                self._table.c.id == target_id,
+                self._table.c.lease_owner == lease_owner,
+                self._table.c.lease_expires_at > now,
             )
             .values(
                 lease_expires_at=now + timedelta(seconds=lease_seconds),
                 updated_at=now,
             )
-            .returning(crawl_target.c.id)
+            .returning(self._table.c.id)
         )
         return updated.scalar_one_or_none() is not None
 
@@ -276,14 +275,14 @@ class PostgresTargetRepository:
         next_retry_at: datetime,
     ) -> bool:
         updated = await self._session.execute(
-            sa.update(crawl_target)
+            sa.update(self._table)
             .where(
-                crawl_target.c.id == target_id,
-                crawl_target.c.lease_owner == lease_owner,
-                crawl_target.c.lease_expires_at > failed_at,
+                self._table.c.id == target_id,
+                self._table.c.lease_owner == lease_owner,
+                self._table.c.lease_expires_at > failed_at,
             )
             .values(
-                failure_count=crawl_target.c.failure_count + 1,
+                failure_count=self._table.c.failure_count + 1,
                 last_error=error,
                 last_failed_at=failed_at,
                 next_retry_at=next_retry_at,
@@ -291,6 +290,6 @@ class PostgresTargetRepository:
                 lease_expires_at=None,
                 updated_at=failed_at,
             )
-            .returning(crawl_target.c.id)
+            .returning(self._table.c.id)
         )
         return updated.scalar_one_or_none() is not None

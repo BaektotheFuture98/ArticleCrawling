@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from crawling_mcp.domain.enums import CrawlJobStatus, CrawlMode
+from crawling_mcp.domain.enums import CrawlMode
 from crawling_mcp.domain.models import CrawlRequest, utc_now
 
 
@@ -116,30 +116,6 @@ class ConfigureTargetRequest(BaseModel):
     max_depth: int | None = Field(default=None, ge=0, le=10)
     discovery_lag_seconds: int | None = Field(default=None, ge=0, le=86_400)
     discovery_overlap_seconds: int | None = Field(default=None, ge=0, le=604_800)
-
-
-class CrawlRun(BaseModel):
-    """Compact metadata for one Worker target execution."""
-
-    id: UUID
-    target_id: UUID
-    status: CrawlJobStatus
-    visited_pages: int = 0
-    discovered_articles: int = 0
-    inserted_articles: int = 0
-    duplicate_articles: int = 0
-    failed_pages: int = 0
-    started_at: datetime = Field(default_factory=utc_now)
-    completed_at: datetime | None = None
-    error: str | None = None
-
-
-class CrawlRunCreate(BaseModel):
-    """Run fields before PostgreSQL supplies its UUIDv7 ID."""
-
-    target_id: UUID
-    status: CrawlJobStatus = CrawlJobStatus.RUNNING
-    started_at: datetime = Field(default_factory=utc_now)
 
 
 class CollectionResult(BaseModel):
