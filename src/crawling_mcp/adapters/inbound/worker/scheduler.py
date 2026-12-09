@@ -17,21 +17,17 @@ class MonitoringScheduler:
         worker_id: str,
         poll_interval_seconds: float,
         batch_size: int,
-        lease_seconds: int,
     ) -> None:
         self._monitoring = monitoring
         self._worker_id = worker_id
         self._poll_interval_seconds = poll_interval_seconds
         self._batch_size = batch_size
-        self._lease_seconds = lease_seconds
         self._log = structlog.get_logger(__name__)
 
     async def run_once(self) -> None:
         """Claim and execute one bounded batch."""
         results = await self._monitoring.run_due_targets(
-            worker_id=self._worker_id,
             batch_size=self._batch_size,
-            lease_seconds=self._lease_seconds,
         )
         self._log.info(
             "worker_poll_completed",

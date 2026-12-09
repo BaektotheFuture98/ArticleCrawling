@@ -3,14 +3,6 @@ from __future__ import annotations
 from enum import StrEnum
 
 
-class CrawlMode(StrEnum):
-    """Available crawler strategies."""
-
-    AUTO = "auto"
-    HTTP = "http"
-    BROWSER = "browser"
-
-
 class CrawlJobStatus(StrEnum):
     """Lifecycle state for a persisted crawl job."""
 

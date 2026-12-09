@@ -8,7 +8,6 @@ import structlog
 from crawling_mcp.application.ports.outbound.authentication import AuthContextProvider
 from crawling_mcp.application.ports.outbound.crawler import (
     CrawlerEngine,
-    CrawlerEngineFactory,
     UrlValidator,
 )
 from crawling_mcp.application.ports.outbound.extractor import ExtractorResolver
@@ -38,14 +37,14 @@ class CrawlService:
         self,
         *,
         validator: UrlValidator,
-        factory: CrawlerEngineFactory,
+        engine: CrawlerEngine,
         extractors: ExtractorResolver,
         repository: CrawlRepository,
         auth: AuthContextProvider | None = None,
         limits: CrawlLimits | None = None,
     ) -> None:
         self._validator = validator
-        self._factory = factory
+        self._engine = engine
         self._extractors = extractors
         self._repository = repository
         self._auth = auth
@@ -106,10 +105,9 @@ class CrawlService:
         self,
         request: CrawlRequest,
         context: CrawlContext,
-        engine: CrawlerEngine,
     ) -> CrawlResult:
         if request.auth_profile is None:
-            return await engine.crawl(request, context)
+            return await self._engine.crawl(request, context)
         if self._auth is None:
             raise AuthenticationRequiredError(reason="auth_service_not_configured")
         async with self._auth.context_for(
@@ -117,7 +115,7 @@ class CrawlService:
         ) as browser_context:
             context.authenticated = True
             context.browser_context = browser_context
-            return await engine.crawl(request, context)
+            return await self._engine.crawl(request, context)
 
     async def _run_crawl_site(
         self, request: CrawlRequest, job_id: UUID, execution: CrawlExecution | None
@@ -125,17 +123,12 @@ class CrawlService:
         validated = await self._validator.validate(request.start_url)
         authenticated = request.auth_profile is not None
         extractor = self._extractors.get(validated.hostname, authenticated=authenticated)
-        engine = self._factory.get(request.crawl_mode, authenticated=authenticated)
         context = CrawlContext(
             job_id=job_id,
             domain=validated.hostname,
             adapter_name=extractor.name,
             collect_items=execution.collect_items if execution is not None else True,
-            cache_entries=execution.cache_entries if execution is not None else {},
             page_handler=execution.page_handler if execution is not None else None,
-            not_modified_handler=(
-                execution.not_modified_handler if execution is not None else None
-            ),
         )
         log_context = {
             "job_id": str(context.job_id),
@@ -147,7 +140,7 @@ class CrawlService:
         safe_request = request.model_copy(update={"start_url": validated.url})
         try:
             result = await asyncio.wait_for(
-                self._crawl_with_context(safe_request, context, engine),
+                self._crawl_with_context(safe_request, context),
                 timeout=request.job_timeout_seconds,
             )
             if not context.collect_items and result.items:

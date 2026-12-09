@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from crawling_mcp.domain.enums import CrawlMode, ErrorCode, PageType
+from crawling_mcp.domain.enums import ErrorCode, PageType
 
 
 def utc_now() -> datetime:
@@ -21,7 +21,6 @@ class ScrapePageRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     url: str = Field(min_length=1, max_length=4096)
-    crawl_mode: CrawlMode = CrawlMode.AUTO
     auth_profile: str | None = Field(default=None, min_length=1, max_length=128)
     request_timeout_seconds: int = Field(default=30, ge=1, le=120)
 
@@ -32,7 +31,6 @@ class CrawlRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     start_url: str = Field(min_length=1, max_length=4096)
-    crawl_mode: CrawlMode = CrawlMode.AUTO
     auth_profile: str | None = Field(default=None, min_length=1, max_length=128)
     max_pages: int = Field(default=20, ge=1, le=500)
     max_depth: int = Field(default=2, ge=0, le=10)
@@ -69,7 +67,6 @@ class PageSnapshot(BaseModel):
     page_type: PageType = PageType.DETAIL
     links: list[str] = Field(default_factory=list)
     depth: int = 0
-    not_modified: bool = False
 
 
 class PageItem(BaseModel):
@@ -86,15 +83,6 @@ class PageItem(BaseModel):
     collected_at: datetime = Field(default_factory=utc_now)
 
 
-class CrawlCacheEntry(BaseModel):
-    """Previously observed page validators supplied to the HTTP adapter."""
-
-    url: str
-    etag: str | None = None
-    last_modified: str | None = None
-    depth: int = Field(default=0, ge=0)
-
-
 class CrawlExecution(BaseModel):
     """Internal execution hooks excluded from public request and result models."""
 
@@ -103,11 +91,7 @@ class CrawlExecution(BaseModel):
     job_id: UUID | None = None
     persist_result: bool = True
     collect_items: bool = True
-    cache_entries: dict[str, CrawlCacheEntry] = Field(default_factory=dict)
     page_handler: Callable[[PageSnapshot, list[PageItem]], Awaitable[None]] | None = Field(
-        default=None, exclude=True, repr=False
-    )
-    not_modified_handler: Callable[[PageSnapshot], Awaitable[None]] | None = Field(
         default=None, exclude=True, repr=False
     )
 
@@ -165,15 +149,7 @@ class CrawlContext(BaseModel):
     authenticated: bool = False
     browser_context: Any | None = None
     collect_items: bool = True
-    cache_entries: dict[str, CrawlCacheEntry] = Field(default_factory=dict)
-    resolve_page: Callable[[PageSnapshot], Awaitable[PageSnapshot]] | None = Field(
-        default=None, exclude=True, repr=False
-    )
-    wait_for_article_body: bool = Field(default=False, exclude=True)
     page_handler: Callable[[PageSnapshot, list[PageItem]], Awaitable[None]] | None = Field(
-        default=None, exclude=True, repr=False
-    )
-    not_modified_handler: Callable[[PageSnapshot], Awaitable[None]] | None = Field(
         default=None, exclude=True, repr=False
     )
 

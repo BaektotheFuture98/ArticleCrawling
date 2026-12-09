@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import builtins
-from datetime import datetime, timedelta
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from itertools import count
 from types import TracebackType
 from uuid import UUID, uuid4
 
@@ -21,7 +24,7 @@ class _Targets:
     async def create(self, value: CrawlTargetCreate) -> CrawlTarget:
         if any(item.url == value.url for item in self._store._targets.values()):
             raise ValueError("target URL already exists")
-        target = CrawlTarget(id=uuid4(), **value.model_dump())
+        target = CrawlTarget(id=next(self._store._target_ids), **value.model_dump())
         self._store._targets[target.id] = target
         return target.model_copy(deep=True)
 
@@ -31,7 +34,7 @@ class _Targets:
                 return target.model_copy(deep=True)
         return await self.create(value)
 
-    async def get(self, target_id: UUID, *, for_update: bool = False) -> CrawlTarget | None:
+    async def get(self, target_id: int, *, for_update: bool = False) -> CrawlTarget | None:
         target = self._store._targets.get(target_id)
         return target.model_copy(deep=True) if target else None
 
@@ -43,148 +46,32 @@ class _Targets:
             for item in self._store._targets.values()
             if enabled is None or item.enabled is enabled
         ]
-        values.sort(key=lambda item: item.created_at)
+        values.sort(key=lambda item: item.id)
         return [item.model_copy(deep=True) for item in values[:limit]]
 
     async def save(self, target: CrawlTarget) -> CrawlTarget:
         self._store._targets[target.id] = target.model_copy(deep=True)
         return target.model_copy(deep=True)
 
-    async def claim_due(
-        self,
-        *,
-        now: datetime,
-        limit: int,
-        lease_owner: str,
-        lease_seconds: int,
-    ) -> builtins.list[CrawlTarget]:
-        due = [item for item in self._store._targets.values() if item.is_due(now)]
-        due.sort(key=lambda item: item.next_retry_at or item.next_crawl_at or item.created_at)
-        claimed: list[CrawlTarget] = []
-        for target in due[:limit]:
-            leased = self._lease(target, now, lease_owner, lease_seconds)
-            claimed.append(leased.model_copy(deep=True))
-        return claimed
 
-    async def claim(
-        self,
-        target_id: UUID,
-        *,
-        now: datetime,
-        lease_owner: str,
-        lease_seconds: int,
-        force: bool,
-    ) -> CrawlTarget | None:
-        target = self._store._targets.get(target_id)
-        if target is None:
-            raise KeyError(f"unknown crawl target: {target_id}")
-        if not target.enabled:
-            return None
-        if target.lease_expires_at is not None and target.lease_expires_at > now:
-            return None
-        if not force and not target.is_due(now):
-            return None
-        return self._lease(target, now, lease_owner, lease_seconds).model_copy(deep=True)
+class _TargetClaim:
+    def __init__(self, store: InMemoryMonitoringStore, target: CrawlTarget) -> None:
+        self._store = store
+        self.target = target.model_copy(deep=True)
+        self.active = True
 
-    def _lease(
-        self, target: CrawlTarget, now: datetime, lease_owner: str, lease_seconds: int
-    ) -> CrawlTarget:
-        leased = target.model_copy(
-            update={
-                "lease_owner": lease_owner,
-                "lease_expires_at": now + timedelta(seconds=lease_seconds),
-            }
-        )
-        self._store._targets[target.id] = leased
-        return leased
+    async def ensure_active(self) -> None:
+        if not self.active:
+            raise RuntimeError("target claim is closed")
 
-    async def renew_lease(
-        self,
-        target_id: UUID,
-        *,
-        lease_owner: str,
-        now: datetime,
-        lease_seconds: int,
-    ) -> bool:
-        target = self._store._targets[target_id]
-        if (
-            target.lease_owner != lease_owner
-            or target.lease_expires_at is None
-            or target.lease_expires_at <= now
-        ):
-            return False
-        self._store._targets[target_id] = target.model_copy(
-            update={
-                "lease_expires_at": now + timedelta(seconds=lease_seconds),
-                "updated_at": now,
-            }
-        )
-        return True
-
-    async def mark_succeeded(
-        self,
-        target_id: UUID,
-        *,
-        lease_owner: str,
-        crawled_at: datetime,
-        next_crawl_at: datetime,
-        discovery_watermark_at: datetime,
-    ) -> bool:
-        target = self._store._targets[target_id]
-        if (
-            target.lease_owner != lease_owner
-            or target.lease_expires_at is None
-            or target.lease_expires_at <= crawled_at
-        ):
-            return False
-        self._store._targets[target_id] = target.model_copy(
-            update={
-                "last_crawled_at": crawled_at,
-                "next_crawl_at": next_crawl_at,
-                "discovery_watermark_at": max(
-                    value
-                    for value in (target.discovery_watermark_at, discovery_watermark_at)
-                    if value is not None
-                ),
-                "failure_count": 0,
-                "last_error": None,
-                "last_failed_at": None,
-                "next_retry_at": None,
-                "lease_owner": None,
-                "lease_expires_at": None,
-                "updated_at": crawled_at,
-            }
-        )
-        return True
-
-    async def mark_failed(
-        self,
-        target_id: UUID,
-        *,
-        lease_owner: str,
-        failed_at: datetime,
-        error: str,
-        next_retry_at: datetime,
-    ) -> bool:
-        target = self._store._targets[target_id]
-        if (
-            target.lease_owner != lease_owner
-            or target.lease_expires_at is None
-            or target.lease_expires_at <= failed_at
-        ):
-            return False
-        self._store._targets[target_id] = target.model_copy(
-            update={
-                "failure_count": target.failure_count + 1,
-                "last_error": error,
-                "last_failed_at": failed_at,
-                "next_retry_at": next_retry_at,
-                "lease_owner": None,
-                "lease_expires_at": None,
-                "updated_at": failed_at,
-            }
-        )
-        return True
+    async def finish(self, *, completed_at: datetime) -> None:
+        async with self._store:
+            await self.ensure_active()
+            current = self._store._targets[self.target.id]
+            self._store._targets[current.id] = current.model_copy(
+                update={"last_crawled_at": completed_at}
+            )
+            self.active = False
 
 
 class _Articles:
@@ -213,7 +100,9 @@ class InMemoryMonitoringStore:
     """Concurrency-safe monitoring UoW used by tests and non-worker composition."""
 
     def __init__(self) -> None:
-        self._targets: dict[UUID, CrawlTarget] = {}
+        self._targets: dict[int, CrawlTarget] = {}
+        self._target_ids = count(1)
+        self._claimed_targets: set[int] = set()
         self._articles: dict[UUID, Article] = {}
         self._lock = asyncio.Lock()
         self.targets = _Targets(self)
@@ -233,6 +122,51 @@ class InMemoryMonitoringStore:
         traceback: TracebackType | None,
     ) -> None:
         self._lock.release()
+
+    @asynccontextmanager
+    async def claim_target(
+        self,
+        target_id: int | None = None,
+        *,
+        now: datetime,
+        collection_interval: timedelta,
+        force: bool = False,
+    ) -> AsyncIterator[_TargetClaim | None]:
+        async with self:
+            if target_id is None:
+                first = datetime.min.replace(tzinfo=UTC)
+                target = min(
+                    (
+                        item
+                        for item in self._targets.values()
+                        if item.id not in self._claimed_targets
+                        and item.is_due(now, collection_interval=collection_interval)
+                    ),
+                    key=lambda item: (item.last_crawled_at or first, item.id),
+                    default=None,
+                )
+            else:
+                target = self._targets.get(target_id)
+                if target is None:
+                    raise KeyError(f"unknown crawl target: {target_id}")
+                if (
+                    target.id in self._claimed_targets
+                    or not target.enabled
+                    or (
+                        not force
+                        and not target.is_due(now, collection_interval=collection_interval)
+                    )
+                ):
+                    target = None
+            claim = _TargetClaim(self, target) if target is not None else None
+            if claim is not None:
+                self._claimed_targets.add(claim.target.id)
+        try:
+            yield claim
+        finally:
+            if claim is not None:
+                claim.active = False
+                self._claimed_targets.remove(claim.target.id)
 
     async def lock_article(self, canonical_url: str) -> None:
         # The unit of work already holds the store lock.

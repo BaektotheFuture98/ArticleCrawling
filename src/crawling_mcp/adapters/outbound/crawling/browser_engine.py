@@ -9,6 +9,7 @@ from playwright.async_api import BrowserContext, Page
 from playwright.async_api import TimeoutError as PlaywrightTimeout
 
 from crawling_mcp.adapters.outbound.crawling.router import PageRouter
+from crawling_mcp.adapters.outbound.extraction.articles import StructuredArticleExtractor
 from crawling_mcp.application.ports.outbound.artifacts import FailureArtifactPort
 from crawling_mcp.application.ports.outbound.browser import BrowserManagerPort
 from crawling_mcp.application.ports.outbound.crawler import UrlValidator
@@ -50,6 +51,7 @@ class BrowserCrawlerEngine:
             raise ValueError("max_links_per_page must be positive")
         self._validator = validator
         self._extractors = extractors
+        self._articles = StructuredArticleExtractor()
         self._browser = browser
         self._router = router or PageRouter()
         self._artifacts = artifacts
@@ -74,9 +76,19 @@ class BrowserCrawlerEngine:
             return {}
         return {key: value for key, value in paths.model_dump().items() if value is not None}
 
-    async def _navigate(
-        self, page: Page, url: str, timeout_seconds: int, *, wait_for_article_body: bool = False
-    ) -> PageSnapshot:
+    async def _bounded_html(self, page: Page) -> str:
+        html = await page.content()
+        encoded_size = len(html.encode("utf-8"))
+        if encoded_size > self._max_content_bytes:
+            raise NavigationError(
+                url=page.url,
+                reason="response_too_large",
+                actual_bytes=encoded_size,
+                max_bytes=self._max_content_bytes,
+            )
+        return html
+
+    async def _navigate(self, page: Page, url: str, timeout_seconds: int) -> PageSnapshot:
         await self._validator.validate(url)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout_seconds
@@ -84,10 +96,11 @@ class BrowserCrawlerEngine:
             url, wait_until="domcontentloaded", timeout=timeout_seconds * 1000
         )
         await self._validator.validate(page.url)
-        if response is not None and response.status >= 500:
+        if response is not None and response.status >= 400:
+            retryable = response.status >= 500 or response.status in {408, 429}
             raise NavigationError(
                 url=page.url,
-                reason="transient_http_status",
+                reason="transient_http_status" if retryable else "http_status",
                 status_code=response.status,
             )
         if response is not None:
@@ -104,35 +117,38 @@ class BrowserCrawlerEngine:
                         actual_bytes=declared_size,
                         max_bytes=self._max_content_bytes,
                     )
-        if wait_for_article_body:
-            wait_ms = min(5000, int((deadline - loop.time()) * 1000))
-            if wait_ms > 0:
-                with suppress(PlaywrightTimeout):
-                    await page.wait_for_selector(_ARTICLE_BODY_SELECTOR, timeout=wait_ms)
-        html = await page.content()
-        encoded_size = len(html.encode("utf-8"))
-        if encoded_size > self._max_content_bytes:
-            raise NavigationError(
-                url=page.url,
-                reason="response_too_large",
-                actual_bytes=encoded_size,
-                max_bytes=self._max_content_bytes,
-            )
-        links = await page.locator("a[href]").evaluate_all(
-            "(els, limit) => els.slice(0, limit).map(el => el.href).filter(Boolean)",
-            self._max_links_per_page,
-        )
-        return PageSnapshot(
+        snapshot = PageSnapshot(
             url=page.url,
-            html=html,
+            html=await self._bounded_html(page),
             status_code=response.status if response else None,
             headers=(
                 {str(key).lower(): str(value) for key, value in response.headers.items()}
                 if response
                 else {}
             ),
-            links=[str(link) for link in links],
         )
+        if self._articles.needs_rendered_body(snapshot):
+            wait_ms = min(5000, int((deadline - loop.time()) * 1000))
+            if wait_ms > 0:
+                with suppress(PlaywrightTimeout):
+                    await page.wait_for_function(
+                        "selector => Array.from(document.querySelectorAll(selector))"
+                        ".some(element => element.textContent.trim().length > 0)",
+                        arg=_ARTICLE_BODY_SELECTOR,
+                        timeout=wait_ms,
+                    )
+            if page.url != snapshot.url:
+                await self._validator.validate(page.url)
+                snapshot.url = page.url
+            snapshot.html = await self._bounded_html(page)
+            if not await self._articles.extract_articles(snapshot):
+                raise NavigationError(url=snapshot.url, reason="article_body_unavailable")
+        links = await page.locator("a[href]").evaluate_all(
+            "(els, limit) => els.slice(0, limit).map(el => el.href).filter(Boolean)",
+            self._max_links_per_page,
+        )
+        snapshot.links = [str(link) for link in links]
+        return snapshot
 
     async def _scrape_in_context(
         self,
@@ -142,12 +158,7 @@ class BrowserCrawlerEngine:
     ) -> PageSnapshot:
         page = await browser_context.new_page()
         try:
-            return await self._navigate(
-                page,
-                request.url,
-                request.request_timeout_seconds,
-                wait_for_article_body=context.wait_for_article_body,
-            )
+            return await self._navigate(page, request.url, request.request_timeout_seconds)
         except Exception as error:
             domain_error = (
                 error
@@ -217,7 +228,11 @@ class BrowserCrawlerEngine:
                         break
                     except Exception as error:
                         last_error = error
-                        if attempt >= request.max_request_retries:
+                        if attempt >= request.max_request_retries or (
+                            isinstance(error, NavigationError)
+                            and error.details.get("reason")
+                            in {"article_body_unavailable", "http_status"}
+                        ):
                             raise
                 if snapshot is None:
                     raise NavigationError(

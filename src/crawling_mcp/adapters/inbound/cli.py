@@ -5,7 +5,7 @@ import asyncio
 import json
 import sys
 from pathlib import Path
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
@@ -13,23 +13,20 @@ from sqlalchemy.exc import SQLAlchemyError
 from crawling_mcp.bootstrap import build_container, build_worker_container
 from crawling_mcp.bootstrap.config import Settings
 from crawling_mcp.bootstrap.logging import configure_logging
-from crawling_mcp.domain.enums import CrawlMode
 from crawling_mcp.domain.errors import CrawlError
 from crawling_mcp.domain.monitoring import ConfigureTargetRequest, CrawlTargetCreate
 from crawling_mcp.domain.policies import normalize_url
 
 
 def add_target_options(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--interval", type=int, dest="interval_seconds")
-    parser.add_argument("--mode", choices=list(CrawlMode), dest="crawl_mode")
-    parser.add_argument("--max-pages", type=int)
-    parser.add_argument("--max-depth", type=int)
-    parser.add_argument("--discovery-lag", type=int, dest="discovery_lag_seconds")
-    parser.add_argument("--discovery-overlap", type=int, dest="discovery_overlap_seconds")
     parser.add_argument("--enabled", action=argparse.BooleanOptionalAction)
-    auth = parser.add_mutually_exclusive_group()
-    auth.add_argument("--auth-profile")
-    auth.add_argument("--clear-auth-profile", dest="auth_profile", action="store_const", const=None)
+
+
+def parse_target_id(value: str) -> int:
+    target_id = int(value)
+    if not 1 <= target_id <= 2**63 - 1:
+        raise argparse.ArgumentTypeError("target ID must be a positive BIGINT")
+    return target_id
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -48,8 +45,13 @@ def build_parser() -> argparse.ArgumentParser:
     update = commands.add_parser(
         "update", help="Update a collection target", argument_default=argparse.SUPPRESS
     )
-    update.add_argument("target_id", type=UUID)
+    update.add_argument("target_id", type=parse_target_id)
     update.add_argument("--url")
+    for command in (add, load):
+        command.add_argument("--publisher", help="Name of the news publisher")
+    publisher = update.add_mutually_exclusive_group()
+    publisher.add_argument("--publisher", help="Name of the news publisher")
+    publisher.add_argument("--clear-publisher", dest="publisher", action="store_const", const=None)
     for command in (add, load, update):
         add_target_options(command)
 
@@ -57,10 +59,10 @@ def build_parser() -> argparse.ArgumentParser:
     targets.add_argument("--limit", default=100, type=int)
     targets.add_argument("--enabled", action=argparse.BooleanOptionalAction)
     run = commands.add_parser("run", help="Run one registered target now")
-    run.add_argument("target_id", type=UUID)
+    run.add_argument("target_id", type=parse_target_id)
     commands.add_parser("run-due", help="Run one bounded batch of scheduled targets")
     status = commands.add_parser("status", help="Show current collection target state")
-    status.add_argument("--target-id", type=UUID)
+    status.add_argument("--target-id", type=parse_target_id)
     status.add_argument("--limit", type=int, default=50)
     article = commands.add_parser("article", help="Read one article, including its body")
     article.add_argument("article_id", type=UUID)
@@ -84,7 +86,6 @@ async def execute(arguments: argparse.Namespace, settings: Settings) -> object:
     candidates = []
     if command in {"add", "import"}:
         urls = [options.pop("url")] if command == "add" else file_urls(options.pop("file"))
-        options.setdefault("interval_seconds", 300)
         candidates = [CrawlTargetCreate(url=url, **options) for url in urls]
 
     application = (
@@ -119,9 +120,7 @@ async def execute(arguments: argparse.Namespace, settings: Settings) -> object:
             case "run-due":
                 await application.start()
                 return await application.collection_service.run_due_targets(
-                    worker_id=f"batch-{uuid4()}",
                     batch_size=settings.worker_batch_size,
-                    lease_seconds=settings.worker_lease_seconds,
                 )
             case "validate-session":
                 await application.start()

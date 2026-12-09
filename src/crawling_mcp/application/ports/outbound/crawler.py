@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from crawling_mcp.domain.enums import CrawlMode
 from crawling_mcp.domain.models import (
     CrawlContext,
     CrawlRequest,
@@ -20,14 +19,8 @@ class UrlValidator(Protocol):
 
 
 class CrawlerEngine(Protocol):
-    """Interchangeable crawl strategy."""
+    """Browser-backed page fetch and traversal."""
 
     async def scrape(self, request: ScrapePageRequest, context: CrawlContext) -> PageSnapshot: ...
 
     async def crawl(self, request: CrawlRequest, context: CrawlContext) -> CrawlResult: ...
-
-
-class CrawlerEngineFactory(Protocol):
-    """Factory port used by the application service."""
-
-    def get(self, mode: CrawlMode, *, authenticated: bool = False) -> CrawlerEngine: ...

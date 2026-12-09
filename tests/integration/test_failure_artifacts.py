@@ -46,7 +46,6 @@ async def test_browser_failure_saves_html_screenshot_and_accessibility_snapshot(
         result = await engine.crawl(
             CrawlRequest(
                 start_url=f"{test_site_url}/test-site/login",
-                crawl_mode="browser",
                 max_pages=1,
                 max_request_retries=0,
                 request_delay_seconds=0,

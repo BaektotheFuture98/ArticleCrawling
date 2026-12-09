@@ -8,7 +8,6 @@ from crawling_mcp.adapters.outbound.extraction.pages.generic import GenericExtra
 from crawling_mcp.adapters.outbound.extraction.pages.registry import ExtractorRegistry
 from crawling_mcp.adapters.outbound.persistence.memory_repository import InMemoryRepository
 from crawling_mcp.application.crawl_service import CrawlService
-from crawling_mcp.domain.enums import CrawlMode
 from crawling_mcp.domain.errors import CrawlLimitExceededError, NavigationError
 from crawling_mcp.domain.models import (
     CrawlContext,
@@ -96,25 +95,14 @@ class StreamingEngine(ObservingEngine):
         return result.model_copy(update={"items": []})
 
 
-class FakeFactory:
-    def __init__(self, engine: FakeEngine) -> None:
-        self.engine = engine
-        self.calls: list[tuple[CrawlMode, bool]] = []
-
-    def get(self, mode: CrawlMode, *, authenticated: bool = False) -> FakeEngine:
-        self.calls.append((mode, authenticated))
-        return self.engine
-
-
 @pytest.mark.asyncio
 async def test_crawl_site_persists_engine_result() -> None:
     validator = RecordingValidator()
     engine = FakeEngine()
-    factory = FakeFactory(engine)
     repository = InMemoryRepository()
     service = CrawlService(
         validator=validator,
-        factory=factory,
+        engine=engine,
         extractors=ExtractorRegistry(default=GenericExtractor()),
         repository=repository,
     )
@@ -132,7 +120,7 @@ async def test_crawl_site_persists_and_correlates_terminal_failure() -> None:
     repository = InMemoryRepository()
     service = CrawlService(
         validator=RecordingValidator(),
-        factory=FakeFactory(FailingEngine()),
+        engine=FailingEngine(),
         extractors=ExtractorRegistry(default=GenericExtractor()),
         repository=repository,
     )
@@ -153,7 +141,7 @@ async def test_crawl_service_rejects_request_above_operational_limit() -> None:
     validator = RecordingValidator()
     service = CrawlService(
         validator=validator,
-        factory=FakeFactory(FakeEngine()),
+        engine=FakeEngine(),
         extractors=ExtractorRegistry(default=GenericExtractor()),
         repository=InMemoryRepository(),
         limits=CrawlLimits(max_pages=5),
@@ -170,7 +158,7 @@ async def test_crawl_service_rejects_request_above_operational_limit() -> None:
 async def test_crawl_service_counts_pages_independently_from_extracted_items() -> None:
     service = CrawlService(
         validator=RecordingValidator(),
-        factory=FakeFactory(MultiItemEngine()),
+        engine=MultiItemEngine(),
         extractors=ExtractorRegistry(default=GenericExtractor()),
         repository=InMemoryRepository(),
     )
@@ -187,7 +175,7 @@ async def test_crawl_site_deadline_includes_initial_validation_and_persists_time
     repository = InMemoryRepository()
     service = CrawlService(
         validator=SlowValidator(),
-        factory=FakeFactory(FakeEngine()),
+        engine=FakeEngine(),
         extractors=ExtractorRegistry(default=GenericExtractor()),
         repository=repository,
     )
@@ -215,7 +203,7 @@ async def test_crawl_site_delivers_internal_page_observations_without_changing_r
 
     service = CrawlService(
         validator=RecordingValidator(),
-        factory=FakeFactory(ObservingEngine()),
+        engine=ObservingEngine(),
         extractors=ExtractorRegistry(default=GenericExtractor()),
         repository=InMemoryRepository(),
     )
@@ -235,7 +223,7 @@ async def test_worker_execution_does_not_persist_generic_result_body() -> None:
     repository = InMemoryRepository()
     service = CrawlService(
         validator=RecordingValidator(),
-        factory=FakeFactory(ObservingEngine()),
+        engine=ObservingEngine(),
         extractors=ExtractorRegistry(default=GenericExtractor()),
         repository=repository,
     )
@@ -259,7 +247,7 @@ async def test_streaming_execution_delivers_pages_without_collecting_result_item
 
     service = CrawlService(
         validator=RecordingValidator(),
-        factory=FakeFactory(StreamingEngine()),
+        engine=StreamingEngine(),
         extractors=ExtractorRegistry(default=GenericExtractor()),
         repository=InMemoryRepository(),
     )

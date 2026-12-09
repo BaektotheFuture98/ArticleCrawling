@@ -40,7 +40,6 @@ async def run_worker(
         worker_id=f"{socket.gethostname()}-{id(application):x}",
         poll_interval_seconds=configured.worker_poll_interval_seconds,
         batch_size=configured.worker_batch_size,
-        lease_seconds=configured.worker_lease_seconds,
     )
     await application.start()
     try:

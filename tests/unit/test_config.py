@@ -11,11 +11,9 @@ def test_postgres_and_worker_settings_have_safe_defaults() -> None:
 
     assert settings.postgres_dsn.startswith("postgresql+asyncpg://")
     assert settings.postgres_table == "crawl_target"
+    assert settings.collection_interval_seconds == 300
     assert settings.worker_poll_interval_seconds == 5.0
     assert settings.worker_batch_size == 10
-    assert settings.worker_lease_seconds == 600
-    assert settings.worker_retry_base_seconds == 30
-    assert settings.worker_retry_max_seconds == 3600
 
 
 def test_postgres_repository_is_supported() -> None:
@@ -39,6 +37,7 @@ def test_article_crawling_environment_configures_worker(monkeypatch: pytest.Monk
     monkeypatch.setenv("ARTICLE_CRAWLING_POSTGRES_TABLE", "monitoring.news_targets")
     monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://app:secret@db.example/other")
     monkeypatch.setenv("ARTICLE_CRAWLING_REPOSITORY", "postgres")
+    monkeypatch.setenv("ARTICLE_CRAWLING_COLLECTION_INTERVAL_SECONDS", "600")
     monkeypatch.setenv("ARTICLE_CRAWLING_WORKER_BATCH_SIZE", "7")
 
     settings = Settings(_env_file=None)
@@ -46,6 +45,7 @@ def test_article_crawling_environment_configures_worker(monkeypatch: pytest.Monk
     assert settings.postgres_dsn == dsn
     assert settings.postgres_table == "monitoring.news_targets"
     assert settings.repository == "postgres"
+    assert settings.collection_interval_seconds == 600
     assert settings.worker_batch_size == 7
 
 

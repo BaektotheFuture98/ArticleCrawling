@@ -3,14 +3,12 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from crawling_mcp.domain.enums import CrawlMode
 from crawling_mcp.domain.models import CrawlRequest, PageItem
 
 
 def test_crawl_request_uses_conservative_defaults() -> None:
     request = CrawlRequest(start_url="https://example.com")
 
-    assert request.crawl_mode is CrawlMode.AUTO
     assert request.max_pages == 20
     assert request.max_depth == 2
     assert request.max_request_retries == 2

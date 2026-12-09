@@ -10,13 +10,11 @@ from crawling_mcp.adapters.inbound.worker.scheduler import MonitoringScheduler
 
 class RecordingMonitoring:
     def __init__(self) -> None:
-        self.calls: list[tuple[str, int, int]] = []
+        self.calls: list[int] = []
         self.called = asyncio.Event()
 
-    async def run_due_targets(
-        self, *, worker_id: str, batch_size: int, lease_seconds: int
-    ) -> list[object]:
-        self.calls.append((worker_id, batch_size, lease_seconds))
+    async def run_due_targets(self, *, batch_size: int) -> list[object]:
+        self.calls.append(batch_size)
         self.called.set()
         return []
 
@@ -29,12 +27,11 @@ async def test_scheduler_run_once_delegates_directly_to_monitoring_service() -> 
         worker_id="worker-1",
         poll_interval_seconds=1,
         batch_size=5,
-        lease_seconds=60,
     )
 
     await scheduler.run_once()
 
-    assert monitoring.calls == [("worker-1", 5, 60)]
+    assert monitoring.calls == [5]
 
 
 @pytest.mark.asyncio
@@ -45,7 +42,6 @@ async def test_scheduler_stops_gracefully_via_event() -> None:
         worker_id="worker-1",
         poll_interval_seconds=60,
         batch_size=5,
-        lease_seconds=60,
     )
     stop = asyncio.Event()
     task = asyncio.create_task(scheduler.run(stop))

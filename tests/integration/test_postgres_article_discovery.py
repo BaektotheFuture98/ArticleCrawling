@@ -17,7 +17,7 @@ from crawling_mcp.bootstrap.composition import build_container
 from crawling_mcp.bootstrap.config import IcebergSettings, Settings
 from crawling_mcp.domain.articles import ArticleCandidate
 from crawling_mcp.domain.models import CrawlExecution, CrawlRequest, CrawlResult, PageSnapshot
-from crawling_mcp.domain.monitoring import CrawlTargetCreate
+from crawling_mcp.domain.monitoring import ConfigureTargetRequest, CrawlTargetCreate
 
 _DSN = "postgresql+asyncpg://crawler:crawler@127.0.0.1:54329/crawling"
 
@@ -44,9 +44,14 @@ class Extractor:
 
 
 class Runner:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
+
     async def crawl_site(
         self, request: CrawlRequest, *, execution: CrawlExecution | None = None
     ) -> CrawlResult:
+        if self.fail:
+            raise TimeoutError
         assert execution is not None and execution.page_handler is not None
         await execution.page_handler(PageSnapshot(url=request.start_url, html="<html></html>"), [])
         return CrawlResult(
@@ -59,7 +64,7 @@ class Runner:
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_postgres_collection_is_idempotent_and_does_not_apply_article_edits(
+async def test_postgres_collection_retries_without_duplicating_or_editing_articles(
     iceberg_articles: IcebergArticleRepository,
 ) -> None:
     require_storage_test()
@@ -69,22 +74,7 @@ async def test_postgres_collection_is_idempotent_and_does_not_apply_article_edit
     try:
         await clean(engine)
         async with store() as uow:
-            target = await uow.targets.create(
-                CrawlTargetCreate(
-                    url="https://example.com/feed",
-                    interval_seconds=60,
-                    discovery_lag_seconds=0,
-                    discovery_overlap_seconds=300,
-                )
-            )
-            target = await uow.targets.save(
-                target.model_copy(
-                    update={
-                        "discovery_watermark_at": now - timedelta(minutes=10),
-                        "updated_at": now - timedelta(minutes=10),
-                    }
-                )
-            )
+            target = await uow.targets.create(CrawlTargetCreate(url="https://example.com/feed"))
             await uow.commit()
         original = ArticleCandidate(
             url="https://example.com/article?utm_source=test",
@@ -99,24 +89,39 @@ async def test_postgres_collection_is_idempotent_and_does_not_apply_article_edit
             clock=lambda: now,
         )
         first = await first_service.run_target(target.id, force=True)
-        second_service = ArticleCollectionService(
+        failed_at = now + timedelta(minutes=1)
+        failing_service = ArticleCollectionService(
+            crawler=Runner(fail=True),
+            article_extractors=ArticleExtractorRegistry(default=Extractor(original)),
+            uow_factory=store,
+            clock=lambda: failed_at,
+        )
+        with pytest.raises(TimeoutError):
+            await failing_service.run_target(target.id, force=True)
+
+        retry_at = failed_at + timedelta(minutes=5)
+        async with store.claim_target(
+            now=retry_at - timedelta(seconds=1), collection_interval=timedelta(minutes=5)
+        ) as too_early:
+            assert too_early is None
+        retry_service = ArticleCollectionService(
             crawler=Runner(),
             article_extractors=ArticleExtractorRegistry(
                 default=Extractor(original.model_copy(update={"content": "수정본"}))
             ),
             uow_factory=store,
-            clock=lambda: now + timedelta(minutes=1),
+            clock=lambda: retry_at,
         )
-        second = await second_service.run_target(target.id, force=True)
+        (retried,) = await retry_service.run_due_targets(batch_size=1)
 
         assert first is not None and first.inserted_articles == 1
-        assert second is not None and second.duplicate_articles == 1
+        assert retried.target_id == target.id and retried.duplicate_articles == 1
         async with store() as uow:
             stored_target = await uow.targets.get(target.id)
             article_id = uuid5(NAMESPACE_URL, "https://example.com/article")
             article = await uow.articles.get_by_id(article_id)
         assert stored_target is not None
-        assert stored_target.discovery_watermark_at == now + timedelta(minutes=1)
+        assert stored_target.last_crawled_at == retry_at
         assert article is not None and article.id.version == 5
         assert article.url == "https://example.com/article"
         assert article.content == "원문"
@@ -149,15 +154,28 @@ async def test_postgres_target_queries_use_the_configured_table(
             queries = application.collection_query_service
             url = "https://example.com/custom-feed"
             targets = await queries.register_targets(
-                [CrawlTargetCreate(url=url, interval_seconds=60)]
+                [CrawlTargetCreate(url=url, publisher="예시신문")]
             )
-            assert await queries.get_crawl_status(target_id=targets[0].id) == targets
-            async with application.monitoring_store() as uow:
-                claimed = await uow.targets.claim_due(
-                    now=datetime.now(UTC), limit=1, lease_owner="test-worker", lease_seconds=60
-                )
-                await uow.commit()
-            assert [target.id for target in claimed] == [targets[0].id]
+            assert targets[0].publisher == "예시신문"
+            updated = await queries.configure_target(
+                ConfigureTargetRequest(target_id=targets[0].id, publisher="새 예시신문")
+            )
+            assert updated.publisher == "새 예시신문"
+            now = datetime.now(UTC)
+            interval = timedelta(minutes=5)
+            store = application.monitoring_store
+            async with store.claim_target(now=now, collection_interval=interval) as claimed:
+                assert claimed is not None and claimed.target.id == targets[0].id
+                async with store.claim_target(
+                    targets[0].id, now=now, collection_interval=interval, force=True
+                ) as concurrent:
+                    assert concurrent is None
+            async with store.claim_target(now=now, collection_interval=interval) as reclaimed:
+                assert reclaimed is not None and reclaimed.target.id == targets[0].id
+                await reclaimed.finish(completed_at=now)
+            (status,) = await queries.get_crawl_status(target_id=targets[0].id)
+            assert status.publisher == "새 예시신문"
+            assert status.next_crawl_at == now + timedelta(minutes=5)
             async with engine.connect() as connection:
                 assert (
                     await connection.scalar(

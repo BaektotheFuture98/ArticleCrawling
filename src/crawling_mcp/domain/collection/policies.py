@@ -5,13 +5,16 @@ from datetime import datetime, timedelta
 from crawling_mcp.domain.collection.entities import CollectionWindow, as_utc
 from crawling_mcp.domain.monitoring import CrawlTarget
 
+_PUBLICATION_LAG = timedelta(seconds=30)
+_COLLECTION_OVERLAP = timedelta(minutes=5)
+
 
 class DiscoveryWindowPolicy:
     def calculate(self, *, target: CrawlTarget, now: datetime) -> CollectionWindow:
         current = as_utc(now)
-        base = as_utc(target.discovery_watermark_at or target.created_at)
-        start = base - timedelta(seconds=target.discovery_overlap_seconds)
-        end = current - timedelta(seconds=target.discovery_lag_seconds)
+        end = current - _PUBLICATION_LAG
+        previous = as_utc(target.last_crawled_at) if target.last_crawled_at is not None else current
+        start = previous - _PUBLICATION_LAG - _COLLECTION_OVERLAP
         if end < start:
             end = start
         return CollectionWindow(start=start, end=end)

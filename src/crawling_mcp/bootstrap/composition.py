@@ -16,10 +16,7 @@ from crawling_mcp.adapters.outbound.authentication.saved_session import (
     resolve_storage_path,
 )
 from crawling_mcp.adapters.outbound.browser import BrowserManager
-from crawling_mcp.adapters.outbound.crawling.adaptive_engine import AdaptiveCrawlerEngine
 from crawling_mcp.adapters.outbound.crawling.browser_engine import BrowserCrawlerEngine
-from crawling_mcp.adapters.outbound.crawling.factory import CrawlerFactory
-from crawling_mcp.adapters.outbound.crawling.http_engine import HttpCrawlerEngine
 from crawling_mcp.adapters.outbound.crawling.router import (
     ExampleNavigationAdapter,
     NavigationRegistry,
@@ -174,15 +171,6 @@ def build_container(
     )
     router = PageRouter(registry=navigation)
     robots = RobotsTxtChecker(validator=validator, egress_proxy=egress_proxy)
-    http_engine = HttpCrawlerEngine(
-        validator=validator,
-        extractors=extractors,
-        router=router,
-        egress_proxy=egress_proxy,
-        max_content_bytes=configured.max_content_bytes,
-        max_links_per_page=configured.max_links_per_page,
-        robots=robots,
-    )
     browser_engine = BrowserCrawlerEngine(
         validator=validator,
         extractors=extractors,
@@ -193,15 +181,9 @@ def build_container(
         max_content_bytes=configured.max_content_bytes,
         max_links_per_page=configured.max_links_per_page,
     )
-    adaptive_engine = AdaptiveCrawlerEngine(
-        http=http_engine,
-        browser=browser_engine,
-        robots=robots,
-    )
-    factory = CrawlerFactory(http=http_engine, browser=browser_engine, adaptive=adaptive_engine)
     crawl_service = CrawlService(
         validator=validator,
-        factory=factory,
+        engine=browser_engine,
         extractors=extractors,
         repository=repository,
         auth=auth_service,
@@ -218,13 +200,12 @@ def build_container(
         crawler=crawl_service,
         article_extractors=article_extractors,
         uow_factory=monitoring_store,
-        retry_base_seconds=configured.worker_retry_base_seconds,
-        retry_max_seconds=configured.worker_retry_max_seconds,
-        lease_seconds=configured.worker_lease_seconds,
+        collection_interval_seconds=configured.collection_interval_seconds,
     )
     collection_query_service = CollectionQueryService(
         uow_factory=monitoring_store,
         monitoring=collection_service,
+        collection_interval_seconds=configured.collection_interval_seconds,
     )
     return ApplicationContainer(
         egress_proxy=egress_proxy,

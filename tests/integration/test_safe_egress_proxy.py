@@ -10,11 +10,10 @@ import pytest
 
 from crawling_mcp.adapters.outbound.browser import BrowserManager
 from crawling_mcp.adapters.outbound.crawling.browser_engine import BrowserCrawlerEngine
-from crawling_mcp.adapters.outbound.crawling.http_engine import HttpCrawlerEngine
 from crawling_mcp.adapters.outbound.extraction.pages.generic import GenericExtractor
 from crawling_mcp.adapters.outbound.extraction.pages.registry import ExtractorRegistry
 from crawling_mcp.adapters.outbound.network.egress_proxy import SafeEgressProxy
-from crawling_mcp.domain.errors import BlockedUrlError, NavigationError
+from crawling_mcp.domain.errors import BlockedUrlError
 from crawling_mcp.domain.models import CrawlContext, ScrapePageRequest, ValidatedUrl
 
 
@@ -130,7 +129,7 @@ async def test_proxy_pins_validated_address_and_blocks_redirect_target() -> None
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_http_and_browser_engines_cannot_bypass_policy_proxy() -> None:
+async def test_browser_navigation_respects_egress_policy() -> None:
     validator = SelectiveValidator()
     proxy = SafeEgressProxy(validator=validator)
     browser = BrowserManager(egress_proxy=proxy)
@@ -141,12 +140,6 @@ async def test_http_and_browser_engines_cannot_bypass_policy_proxy() -> None:
         async with redirect_server() as port:
             request = ScrapePageRequest(
                 url=f"http://allowed.test:{port}/redirect",
-                crawl_mode="http",
-            )
-            http_engine = HttpCrawlerEngine(
-                validator=validator,
-                extractors=extractors,
-                egress_proxy=proxy,
             )
             browser_engine = BrowserCrawlerEngine(
                 validator=validator,
@@ -154,15 +147,13 @@ async def test_http_and_browser_engines_cannot_bypass_policy_proxy() -> None:
                 browser=browser,
             )
 
-            with pytest.raises(NavigationError):
-                await http_engine.scrape(request, CrawlContext(domain="allowed.test"))
             with pytest.raises(BlockedUrlError):
                 await browser_engine.scrape(
-                    request.model_copy(update={"crawl_mode": "browser"}),
+                    request,
                     CrawlContext(domain="allowed.test"),
                 )
 
-        assert sum("blocked.test" in url for url in validator.urls) >= 2
+        assert any("blocked.test" in url for url in validator.urls)
     finally:
         await browser.close()
         await proxy.close()
@@ -187,7 +178,6 @@ async def test_browser_subresources_cannot_bypass_policy_proxy() -> None:
             snapshot = await engine.scrape(
                 ScrapePageRequest(
                     url=f"http://allowed.test:{port}/subresource",
-                    crawl_mode="browser",
                 ),
                 CrawlContext(domain="allowed.test"),
             )

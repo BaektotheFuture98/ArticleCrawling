@@ -10,105 +10,33 @@ from crawling_mcp.domain.monitoring import CrawlTargetCreate
 
 
 @pytest.mark.asyncio
-async def test_target_crud_due_claim_and_manual_lease() -> None:
+async def test_claim_is_exclusive_and_cannot_finish_after_closing() -> None:
     store = InMemoryMonitoringStore()
     now = datetime(2026, 8, 10, 1, 0, tzinfo=UTC)
+    interval = timedelta(minutes=5)
     async with store() as uow:
-        due = await uow.targets.create(
-            CrawlTargetCreate(url="https://example.com/due", interval_seconds=60)
-        )
+        target = await uow.targets.create(CrawlTargetCreate(url="https://example.com/new"))
         await uow.targets.create(
-            CrawlTargetCreate(
-                url="https://example.com/disabled", interval_seconds=60, enabled=False
-            )
+            CrawlTargetCreate(url="https://example.com/disabled", enabled=False)
         )
-        claimed = await uow.targets.claim_due(
-            now=now, limit=10, lease_owner="worker-1", lease_seconds=30
-        )
-    assert [item.id for item in claimed] == [due.id]
 
-    async with store() as uow:
-        assert (
-            await uow.targets.claim(
-                due.id,
-                now=now,
-                lease_owner="manual",
-                lease_seconds=30,
-                force=True,
-            )
-            is None
-        )
-        reclaimed = await uow.targets.claim(
-            due.id,
-            now=now + timedelta(seconds=30),
-            lease_owner="manual",
-            lease_seconds=30,
-            force=True,
-        )
-    assert reclaimed is not None and reclaimed.lease_owner == "manual"
+    async with store.claim_target(now=now, collection_interval=interval) as first:
+        assert first is not None and first.target.id == target.id
+        async with store.claim_target(
+            target.id, now=now, collection_interval=interval, force=True
+        ) as other:
+            assert other is None
+    with pytest.raises(RuntimeError, match="target claim is closed"):
+        await first.finish(completed_at=now)
 
-
-@pytest.mark.asyncio
-async def test_stale_lease_owner_cannot_renew_or_finalize_target() -> None:
-    store = InMemoryMonitoringStore()
-    now = datetime(2026, 8, 10, 1, 0, tzinfo=UTC)
+    async with store.claim_target(now=now, collection_interval=interval) as second:
+        assert second is not None and second.target.id == target.id
+        await second.finish(completed_at=now)
+    async with store.claim_target(now=now, collection_interval=interval) as off_schedule:
+        assert off_schedule is None
     async with store() as uow:
-        target = await uow.targets.create(
-            CrawlTargetCreate(url="https://example.com/leased", interval_seconds=60)
-        )
-        first = await uow.targets.claim(
-            target.id,
-            now=now,
-            lease_owner="worker-a",
-            lease_seconds=30,
-            force=True,
-        )
-    assert first is not None
-    expired_at = now + timedelta(seconds=31)
-    async with store() as uow:
-        second = await uow.targets.claim(
-            target.id,
-            now=expired_at,
-            lease_owner="worker-b",
-            lease_seconds=30,
-            force=True,
-        )
-        assert second is not None
-        assert not await uow.targets.renew_lease(
-            target.id,
-            lease_owner="worker-a",
-            now=expired_at,
-            lease_seconds=30,
-        )
-        assert not await uow.targets.mark_succeeded(
-            target.id,
-            lease_owner="worker-a",
-            crawled_at=expired_at,
-            next_crawl_at=expired_at + timedelta(seconds=60),
-            discovery_watermark_at=expired_at,
-        )
-        assert not await uow.targets.mark_failed(
-            target.id,
-            lease_owner="worker-a",
-            failed_at=expired_at,
-            error="stale",
-            next_retry_at=expired_at + timedelta(seconds=30),
-        )
-        assert await uow.targets.renew_lease(
-            target.id,
-            lease_owner="worker-b",
-            now=expired_at,
-            lease_seconds=30,
-        )
-        assert await uow.targets.mark_succeeded(
-            target.id,
-            lease_owner="worker-b",
-            crawled_at=expired_at,
-            next_crawl_at=expired_at + timedelta(seconds=60),
-            discovery_watermark_at=expired_at,
-        )
         stored = await uow.targets.get(target.id)
-    assert stored is not None and stored.lease_owner is None
+    assert stored is not None and stored.last_crawled_at == now
 
 
 @pytest.mark.asyncio

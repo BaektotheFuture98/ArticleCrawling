@@ -39,13 +39,12 @@ async def test_site_url() -> AsyncIterator[str]:
         </head><body><main>
         <h1>Local news story</h1>
         <p>Navigation and related headlines are already available in the initial response.</p>
+        <article><p></p></article>
         </main>
         <script>
         setTimeout(() => {
-            document.querySelector("main").insertAdjacentHTML(
-                "beforeend",
-                "<article><p>The full story becomes visible after rendering.</p></article>"
-            );
+            document.querySelector("article p").textContent =
+                "The full story becomes visible after rendering.";
         }, 350);
         </script></body></html>
         """

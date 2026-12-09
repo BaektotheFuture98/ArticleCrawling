@@ -119,7 +119,7 @@ class StructuredArticleExtractor:
         return content
 
     def needs_rendered_body(self, snapshot: PageSnapshot) -> bool:
-        if snapshot.not_modified or snapshot.status_code == 304:
+        if snapshot.status_code == 304:
             return False
         soup = BeautifulSoup(snapshot.html, "lxml")
         structured = self._json_article(soup)

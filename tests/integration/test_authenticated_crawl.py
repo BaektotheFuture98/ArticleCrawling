@@ -94,7 +94,6 @@ async def test_login_protected_scrape_saves_and_reuses_session(
                 snapshot = await engine.scrape(
                     ScrapePageRequest(
                         url=f"{test_site_url}/test-site/list",
-                        crawl_mode="browser",
                         auth_profile="reader",
                     ),
                     CrawlContext(
@@ -144,7 +143,6 @@ async def test_authenticated_list_traverses_detail_links(
             result = await engine.crawl(
                 CrawlRequest(
                     start_url=f"{test_site_url}/test-site/list",
-                    crawl_mode="browser",
                     auth_profile="reader",
                     max_pages=3,
                     max_depth=1,
@@ -180,7 +178,6 @@ async def test_browser_page_handler_failure_propagates_to_caller(
             await engine.crawl(
                 CrawlRequest(
                     start_url=f"{test_site_url}/test-site/login",
-                    crawl_mode="browser",
                     max_pages=1,
                     max_depth=0,
                     request_delay_seconds=0,
@@ -246,7 +243,6 @@ async def test_max_depth_zero_does_not_visit_detail_links(
             result = await engine.crawl(
                 CrawlRequest(
                     start_url=f"{test_site_url}/test-site/list",
-                    crawl_mode="browser",
                     auth_profile="reader",
                     max_pages=3,
                     max_depth=0,
@@ -275,7 +271,6 @@ async def test_browser_crawl_respects_robots_txt(test_site_url: str, tmp_path: P
             result = await engine.crawl(
                 CrawlRequest(
                     start_url=f"{test_site_url}/test-site/list",
-                    crawl_mode="browser",
                     auth_profile="reader",
                     max_pages=3,
                     max_depth=1,
@@ -306,7 +301,6 @@ async def test_browser_crawl_honors_max_concurrency(test_site_url: str, tmp_path
             result = await engine.crawl(
                 CrawlRequest(
                     start_url=f"{test_site_url}/test-site/concurrency-list",
-                    crawl_mode="browser",
                     auth_profile="reader",
                     max_pages=3,
                     max_depth=1,
@@ -340,7 +334,6 @@ async def test_browser_crawl_applies_patterns_and_deduplicates_urls(
             result = await engine.crawl(
                 CrawlRequest(
                     start_url=f"{test_site_url}/test-site/list",
-                    crawl_mode="browser",
                     auth_profile="reader",
                     max_pages=10,
                     max_depth=1,
@@ -375,7 +368,6 @@ async def test_browser_crawl_retries_transient_server_errors(
             result = await engine.crawl(
                 CrawlRequest(
                     start_url=f"{test_site_url}/test-site/flaky",
-                    crawl_mode="browser",
                     auth_profile="reader",
                     max_pages=1,
                     max_depth=0,

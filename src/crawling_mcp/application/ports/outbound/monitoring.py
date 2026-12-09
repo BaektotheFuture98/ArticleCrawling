@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import builtins
-from datetime import datetime
+from contextlib import AbstractAsyncContextManager
+from datetime import datetime, timedelta
 from types import TracebackType
 from typing import Protocol
 from uuid import UUID
@@ -29,7 +30,7 @@ class TargetRepository(Protocol):
 
     async def create_or_get(self, target: CrawlTargetCreate) -> CrawlTarget: ...
 
-    async def get(self, target_id: UUID, *, for_update: bool = False) -> CrawlTarget | None:
+    async def get(self, target_id: int, *, for_update: bool = False) -> CrawlTarget | None:
         """Fetch a target, optionally locking it until the unit of work ends."""
         ...
 
@@ -39,53 +40,14 @@ class TargetRepository(Protocol):
 
     async def save(self, target: CrawlTarget) -> CrawlTarget: ...
 
-    async def claim_due(
-        self,
-        *,
-        now: datetime,
-        limit: int,
-        lease_owner: str,
-        lease_seconds: int,
-    ) -> builtins.list[CrawlTarget]: ...
 
-    async def claim(
-        self,
-        target_id: UUID,
-        *,
-        now: datetime,
-        lease_owner: str,
-        lease_seconds: int,
-        force: bool,
-    ) -> CrawlTarget | None: ...
+class TargetClaim(Protocol):
+    @property
+    def target(self) -> CrawlTarget: ...
 
-    async def renew_lease(
-        self,
-        target_id: UUID,
-        *,
-        lease_owner: str,
-        now: datetime,
-        lease_seconds: int,
-    ) -> bool: ...
+    async def ensure_active(self) -> None: ...
 
-    async def mark_succeeded(
-        self,
-        target_id: UUID,
-        *,
-        lease_owner: str,
-        crawled_at: datetime,
-        next_crawl_at: datetime,
-        discovery_watermark_at: datetime,
-    ) -> bool: ...
-
-    async def mark_failed(
-        self,
-        target_id: UUID,
-        *,
-        lease_owner: str,
-        failed_at: datetime,
-        error: str,
-        next_retry_at: datetime,
-    ) -> bool: ...
+    async def finish(self, *, completed_at: datetime) -> None: ...
 
 
 class ArticleRepository(Protocol):
@@ -116,3 +78,12 @@ class MonitoringUnitOfWork(Protocol):
 
 class MonitoringUnitOfWorkFactory(Protocol):
     def __call__(self) -> MonitoringUnitOfWork: ...
+
+    def claim_target(
+        self,
+        target_id: int | None = None,
+        *,
+        now: datetime,
+        collection_interval: timedelta,
+        force: bool = False,
+    ) -> AbstractAsyncContextManager[TargetClaim | None]: ...

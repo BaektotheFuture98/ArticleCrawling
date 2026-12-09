@@ -1,1 +1,1 @@
-"""Crawlee crawler adapters."""
+"""Browser crawling and navigation adapters."""
