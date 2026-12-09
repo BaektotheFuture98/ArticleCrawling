@@ -24,7 +24,6 @@ dependencies = [
 
 [project.scripts]
 crawlctl = "crawling_mcp.adapters.inbound.cli:main"
-article-crawling-worker = "crawling_mcp.worker:main"
 article-crawling-test-site = "crawling_mcp.test_site:main"
 
 [dependency-groups]

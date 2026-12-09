@@ -4,7 +4,7 @@ import asyncio
 import builtins
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 from itertools import count
 from types import TracebackType
 from uuid import UUID, uuid4
@@ -48,6 +48,9 @@ class _Targets:
         ]
         values.sort(key=lambda item: item.id)
         return [item.model_copy(deep=True) for item in values[:limit]]
+
+    async def list_enabled_ids(self) -> builtins.list[int]:
+        return sorted(item.id for item in self._store._targets.values() if item.enabled)
 
     async def save(self, target: CrawlTarget) -> CrawlTarget:
         self._store._targets[target.id] = target.model_copy(deep=True)
@@ -97,7 +100,7 @@ class _Articles:
 
 
 class InMemoryMonitoringStore:
-    """Concurrency-safe monitoring UoW used by tests and non-worker composition."""
+    """Concurrency-safe monitoring UoW for the in-memory repository."""
 
     def __init__(self) -> None:
         self._targets: dict[int, CrawlTarget] = {}
@@ -124,43 +127,15 @@ class InMemoryMonitoringStore:
         self._lock.release()
 
     @asynccontextmanager
-    async def claim_target(
-        self,
-        target_id: int | None = None,
-        *,
-        now: datetime,
-        collection_interval: timedelta,
-        force: bool = False,
-    ) -> AsyncIterator[_TargetClaim | None]:
+    async def claim_target(self, target_id: int) -> AsyncIterator[_TargetClaim | None]:
         async with self:
-            if target_id is None:
-                first = datetime.min.replace(tzinfo=UTC)
-                target = min(
-                    (
-                        item
-                        for item in self._targets.values()
-                        if item.id not in self._claimed_targets
-                        and item.is_due(now, collection_interval=collection_interval)
-                    ),
-                    key=lambda item: (item.last_crawled_at or first, item.id),
-                    default=None,
-                )
-            else:
-                target = self._targets.get(target_id)
-                if target is None:
-                    raise KeyError(f"unknown crawl target: {target_id}")
-                if (
-                    target.id in self._claimed_targets
-                    or not target.enabled
-                    or (
-                        not force
-                        and not target.is_due(now, collection_interval=collection_interval)
-                    )
-                ):
-                    target = None
-            claim = _TargetClaim(self, target) if target is not None else None
-            if claim is not None:
-                self._claimed_targets.add(claim.target.id)
+            target = self._targets.get(target_id)
+            if target is None:
+                raise KeyError(f"unknown crawl target: {target_id}")
+            claim = None
+            if target.enabled and target_id not in self._claimed_targets:
+                claim = _TargetClaim(self, target)
+                self._claimed_targets.add(target_id)
         try:
             yield claim
         finally:

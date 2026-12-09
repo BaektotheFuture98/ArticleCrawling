@@ -10,6 +10,4 @@ CREATE TABLE crawl_target (
     CONSTRAINT uq_crawl_target_url UNIQUE (url)
 );
 
-CREATE INDEX ix_crawl_target_due ON crawl_target (enabled, last_crawled_at);
-
 COMMIT;

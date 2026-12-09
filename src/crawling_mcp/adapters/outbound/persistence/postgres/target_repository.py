@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import builtins
-from datetime import datetime, timedelta
+from datetime import datetime
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import Insert, insert
@@ -72,31 +72,18 @@ class PostgresTargetRepository:
         row = (await self._session.execute(statement)).mappings().one()
         return target_from_row(row)
 
-    def _ready(self, now: datetime, collection_interval: timedelta) -> sa.ColumnElement[bool]:
-        last_crawled_at = self._table.c.last_crawled_at
-        return sa.or_(last_crawled_at.is_(None), last_crawled_at <= now - collection_interval)
-
-    async def claim_due(
-        self, *, now: datetime, collection_interval: timedelta
-    ) -> CrawlTarget | None:
+    async def list_enabled_ids(self) -> builtins.list[int]:
         statement = (
-            sa.select(self._table)
-            .where(self._table.c.enabled.is_(True), self._ready(now, collection_interval))
-            .order_by(self._table.c.last_crawled_at.asc().nullsfirst(), self._table.c.id)
-            .limit(1)
-            .with_for_update(skip_locked=True)
+            sa.select(self._table.c.id)
+            .where(self._table.c.enabled.is_(True))
+            .order_by(self._table.c.id)
         )
-        row = (await self._session.execute(statement)).mappings().one_or_none()
-        return target_from_row(row) if row is not None else None
+        return list((await self._session.scalars(statement)).all())
 
-    async def claim(
-        self, target_id: int, *, now: datetime, collection_interval: timedelta, force: bool
-    ) -> CrawlTarget | None:
+    async def claim(self, target_id: int) -> CrawlTarget | None:
         statement = sa.select(self._table).where(
             self._table.c.id == target_id, self._table.c.enabled.is_(True)
         )
-        if not force:
-            statement = statement.where(self._ready(now, collection_interval))
         row = (
             (await self._session.execute(statement.with_for_update(skip_locked=True)))
             .mappings()

@@ -13,10 +13,10 @@ _AUTH_PATH = re.compile(r"(?<![\w.-])data/auth(?:/[^\s\"';&|<>]*)?(?![\w./-])")
 _ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
 _PYTHON = re.compile(r"python(?:3(?:\.\d+)?)?")
 _MIGRATION_ACTIONS = {"upgrade", "downgrade", "stamp"}
-_CLI_OPERATIONS = (["run"], ["run-due"], ["validate-session"])
+_CLI_OPERATIONS = (["run"], ["run-all"], ["run-due"], ["validate-session"])
 _SHELL_SEPARATORS = ";&|()\n"
 
-_OPERATIONAL_COMMAND = "Worker 기동과 DB 변경 전에 대상 환경을 확인하세요."
+_OPERATIONAL_COMMAND = "수집 실행과 DB 변경 전에 대상 환경을 확인하세요."
 _COMPOSE_OPERATION = "Compose로 서비스나 DB를 기동하기 전에 대상 환경을 확인하세요."
 _COMPOSE_CONFIG = "Compose 설정 출력에 비밀값이 포함될 수 있습니다. config --quiet로 확인하세요."
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta
+from datetime import datetime
 from types import TracebackType
 
 import sqlalchemy as sa
@@ -106,24 +106,10 @@ class PostgresMonitoringStore:
         return PostgresMonitoringUnitOfWork(self._sessions, self._articles, self._target_table)
 
     @asynccontextmanager
-    async def claim_target(
-        self,
-        target_id: int | None = None,
-        *,
-        now: datetime,
-        collection_interval: timedelta,
-        force: bool = False,
-    ) -> AsyncIterator[_TargetClaim | None]:
+    async def claim_target(self, target_id: int) -> AsyncIterator[_TargetClaim | None]:
         async with self._sessions() as session:
             repository = PostgresTargetRepository(session, self._target_table)
-            if target_id is None:
-                target = await repository.claim_due(
-                    now=now, collection_interval=collection_interval
-                )
-            else:
-                target = await repository.claim(
-                    target_id, now=now, collection_interval=collection_interval, force=force
-                )
+            target = await repository.claim(target_id)
             yield _TargetClaim(session, repository, target) if target is not None else None
 
     async def close(self) -> None:

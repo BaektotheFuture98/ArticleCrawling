@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+import sys
+from argparse import Namespace
 from pathlib import Path
 
 import pytest
@@ -8,7 +11,33 @@ from crawling_mcp.adapters.inbound import cli
 from crawling_mcp.bootstrap import build_container
 from crawling_mcp.bootstrap.config import Settings
 from crawling_mcp.domain.errors import InvalidUrlError
-from crawling_mcp.domain.monitoring import CrawlTarget, CrawlTargetStatus
+from crawling_mcp.domain.monitoring import CollectionBatchResult, CollectionFailure, CrawlTarget
+
+
+def test_run_all_prints_batch_json_before_exiting_on_target_failure(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    async def execute_batch(arguments: Namespace, settings: Settings) -> CollectionBatchResult:
+        del settings
+        assert arguments.command == "run-all"
+        return CollectionBatchResult(
+            failed=[CollectionFailure(target_id=42, error_type="TimeoutError")],
+            skipped_target_ids=[43],
+        )
+
+    monkeypatch.setattr(sys, "argv", ["crawlctl", "run-all"])
+    monkeypatch.setattr(cli, "Settings", lambda: Settings(_env_file=None))
+    monkeypatch.setattr(cli, "execute", execute_batch)
+
+    with pytest.raises(SystemExit) as error:
+        cli.main()
+
+    assert error.value.code == 1
+    assert json.loads(capsys.readouterr().out) == {
+        "completed": [],
+        "failed": [{"target_id": 42, "error_type": "TimeoutError"}],
+        "skipped_target_ids": [43],
+    }
 
 
 @pytest.mark.asyncio
@@ -23,7 +52,7 @@ async def test_import_registers_urls_once_without_replacing_settings(
     )
     settings = Settings(_env_file=None, repository="memory")
     application = build_container(settings)
-    monkeypatch.setattr(cli, "build_worker_container", lambda _: application)
+    monkeypatch.setattr(cli, "build_collection_container", lambda _: application)
     parser = cli.build_parser()
 
     first = await cli.execute(parser.parse_args(["import", str(source)]), settings)
@@ -48,7 +77,7 @@ async def test_invalid_import_does_not_register_other_urls(
     source.write_text("https://example.com/news\nfile:///private/article\n", encoding="utf-8")
     settings = Settings(_env_file=None, repository="memory")
     application = build_container(settings)
-    monkeypatch.setattr(cli, "build_worker_container", lambda _: application)
+    monkeypatch.setattr(cli, "build_collection_container", lambda _: application)
     parser = cli.build_parser()
 
     with pytest.raises(InvalidUrlError):
@@ -63,7 +92,7 @@ async def test_cli_uses_integer_target_ids_for_update_and_status(
 ) -> None:
     settings = Settings(_env_file=None, repository="memory")
     application = build_container(settings)
-    monkeypatch.setattr(cli, "build_worker_container", lambda _: application)
+    monkeypatch.setattr(cli, "build_collection_container", lambda _: application)
     parser = cli.build_parser()
 
     target = await cli.execute(
@@ -85,9 +114,7 @@ async def test_cli_uses_integer_target_ids_for_update_and_status(
 
     status = await cli.execute(parser.parse_args(["status", "--target-id", target_id]), settings)
     assert isinstance(status, list) and len(status) == 1
-    assert isinstance(status[0], CrawlTargetStatus)
-    assert status[0].model_dump(exclude={"next_crawl_at"}) == renamed.model_dump()
-    assert status[0].next_crawl_at is None
+    assert status == [renamed]
 
     cleared = await cli.execute(
         parser.parse_args(["update", target_id, "--clear-publisher"]), settings

@@ -10,11 +10,15 @@ from uuid import UUID
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
-from crawling_mcp.bootstrap import build_container, build_worker_container
+from crawling_mcp.bootstrap import build_collection_container, build_container
 from crawling_mcp.bootstrap.config import Settings
 from crawling_mcp.bootstrap.logging import configure_logging
 from crawling_mcp.domain.errors import CrawlError
-from crawling_mcp.domain.monitoring import ConfigureTargetRequest, CrawlTargetCreate
+from crawling_mcp.domain.monitoring import (
+    CollectionBatchResult,
+    ConfigureTargetRequest,
+    CrawlTargetCreate,
+)
 from crawling_mcp.domain.policies import normalize_url
 
 
@@ -60,7 +64,7 @@ def build_parser() -> argparse.ArgumentParser:
     targets.add_argument("--enabled", action=argparse.BooleanOptionalAction)
     run = commands.add_parser("run", help="Run one registered target now")
     run.add_argument("target_id", type=parse_target_id)
-    commands.add_parser("run-due", help="Run one bounded batch of scheduled targets")
+    commands.add_parser("run-all", help="Run all enabled targets once")
     status = commands.add_parser("status", help="Show current collection target state")
     status.add_argument("--target-id", type=parse_target_id)
     status.add_argument("--limit", type=int, default=50)
@@ -91,7 +95,7 @@ async def execute(arguments: argparse.Namespace, settings: Settings) -> object:
     application = (
         build_container(settings)
         if command == "validate-session"
-        else build_worker_container(settings)
+        else build_collection_container(settings)
     )
     try:
         queries = application.collection_query_service
@@ -117,11 +121,9 @@ async def execute(arguments: argparse.Namespace, settings: Settings) -> object:
             case "run":
                 await application.start()
                 return await queries.run_target(arguments.target_id)
-            case "run-due":
+            case "run-all":
                 await application.start()
-                return await application.collection_service.run_due_targets(
-                    batch_size=settings.worker_batch_size,
-                )
+                return await application.collection_service.run_all_targets()
             case "validate-session":
                 await application.start()
                 valid = await application.auth_service.validate_session(arguments.auth_profile)
@@ -156,3 +158,5 @@ def main() -> None:
         print(f"crawlctl: {type(error).__name__}; see the collection log", file=sys.stderr)
         raise SystemExit(1) from None
     print(json.dumps(result, default=json_model, ensure_ascii=False))
+    if isinstance(result, CollectionBatchResult) and result.failed:
+        raise SystemExit(1)

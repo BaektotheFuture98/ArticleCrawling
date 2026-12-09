@@ -1,6 +1,6 @@
 ---
 name: article-crawling-verify
-description: Verify ArticleCrawling changes to crawling, authentication, CLI, worker scheduling, storage, or the repository harness before reporting completion.
+description: Verify ArticleCrawling changes to crawling, authentication, CLI, batch collection, storage, or the repository harness before reporting completion.
 ---
 
 # ArticleCrawling 변경 검증
@@ -11,9 +11,9 @@ description: Verify ArticleCrawling changes to crawling, authentication, CLI, wo
    | 변경 | 우선 검사 |
    | --- | --- |
    | CLI 요청·응답 | `tests/unit/test_cli.py` |
-   | 수집 구간·lease·Worker | `tests/unit/test_article_collection_service.py`, `tests/unit/test_worker.py` |
+   | 수집 구간·잠금·배치 | `tests/unit/test_article_collection_service.py`, `tests/unit/test_monitoring_repositories.py` |
    | HTTP·Chromium·인증 | 관련 단위 테스트와 `uv run --locked pytest -q -m integration tests/integration/test_public_crawl.py` 또는 해당 로컬 인증·egress fixture |
-   | Iceberg·PostgreSQL | `tests/unit/test_iceberg_articles.py`, `tests/unit/test_migrations.py`. 스키마·lease·마이그레이션 변경 시에는 README의 전용 PostgreSQL 통합 테스트도 확인 |
+   | Iceberg·PostgreSQL | `tests/unit/test_iceberg_articles.py`, `tests/unit/test_migrations.py`. 스키마·잠금·마이그레이션 변경 시에는 README의 전용 PostgreSQL 통합 테스트도 확인 |
    | Codex 훅 | `uv run --locked pytest -q tests/unit/test_codex_hook.py` |
    | 지침·문서 | 관련 경로·앵커·설정 예제·스킬 frontmatter 점검 |
 

@@ -88,7 +88,7 @@ async def test_postgres_collection_retries_without_duplicating_or_editing_articl
             uow_factory=store,
             clock=lambda: now,
         )
-        first = await first_service.run_target(target.id, force=True)
+        first = await first_service.run_target(target.id)
         failed_at = now + timedelta(minutes=1)
         failing_service = ArticleCollectionService(
             crawler=Runner(fail=True),
@@ -97,13 +97,9 @@ async def test_postgres_collection_retries_without_duplicating_or_editing_articl
             clock=lambda: failed_at,
         )
         with pytest.raises(TimeoutError):
-            await failing_service.run_target(target.id, force=True)
+            await failing_service.run_target(target.id)
 
-        retry_at = failed_at + timedelta(minutes=5)
-        async with store.claim_target(
-            now=retry_at - timedelta(seconds=1), collection_interval=timedelta(minutes=5)
-        ) as too_early:
-            assert too_early is None
+        retry_at = failed_at + timedelta(seconds=1)
         retry_service = ArticleCollectionService(
             crawler=Runner(),
             article_extractors=ArticleExtractorRegistry(
@@ -112,7 +108,9 @@ async def test_postgres_collection_retries_without_duplicating_or_editing_articl
             uow_factory=store,
             clock=lambda: retry_at,
         )
-        (retried,) = await retry_service.run_due_targets(batch_size=1)
+        batch = await retry_service.run_all_targets()
+        (retried,) = batch.completed
+        assert not batch.failed and not batch.skipped_target_ids
 
         assert first is not None and first.inserted_articles == 1
         assert retried.target_id == target.id and retried.duplicate_articles == 1
@@ -162,20 +160,17 @@ async def test_postgres_target_queries_use_the_configured_table(
             )
             assert updated.publisher == "새 예시신문"
             now = datetime.now(UTC)
-            interval = timedelta(minutes=5)
             store = application.monitoring_store
-            async with store.claim_target(now=now, collection_interval=interval) as claimed:
+            async with store.claim_target(targets[0].id) as claimed:
                 assert claimed is not None and claimed.target.id == targets[0].id
-                async with store.claim_target(
-                    targets[0].id, now=now, collection_interval=interval, force=True
-                ) as concurrent:
+                async with store.claim_target(targets[0].id) as concurrent:
                     assert concurrent is None
-            async with store.claim_target(now=now, collection_interval=interval) as reclaimed:
+            async with store.claim_target(targets[0].id) as reclaimed:
                 assert reclaimed is not None and reclaimed.target.id == targets[0].id
                 await reclaimed.finish(completed_at=now)
             (status,) = await queries.get_crawl_status(target_id=targets[0].id)
             assert status.publisher == "새 예시신문"
-            assert status.next_crawl_at == now + timedelta(minutes=5)
+            assert status.last_crawled_at == now
             async with engine.connect() as connection:
                 assert (
                     await connection.scalar(

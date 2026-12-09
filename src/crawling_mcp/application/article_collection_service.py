@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import datetime
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -17,7 +17,11 @@ from crawling_mcp.application.ports.outbound.monitoring import (
 )
 from crawling_mcp.domain.collection import DiscoveryWindowPolicy
 from crawling_mcp.domain.models import CrawlExecution, PageItem, PageSnapshot, utc_now
-from crawling_mcp.domain.monitoring import CollectionResult
+from crawling_mcp.domain.monitoring import (
+    CollectionBatchResult,
+    CollectionFailure,
+    CollectionResult,
+)
 from crawling_mcp.domain.policies import normalize_url
 
 
@@ -40,23 +44,16 @@ class ArticleCollectionService:
         uow_factory: MonitoringUnitOfWorkFactory,
         clock: Callable[[], datetime] = utc_now,
         window_policy: DiscoveryWindowPolicy | None = None,
-        collection_interval_seconds: int = 300,
     ) -> None:
         self._crawler = crawler
         self._article_extractors = article_extractors
         self._uow_factory = uow_factory
         self._clock = clock
         self._window_policy = window_policy or DiscoveryWindowPolicy()
-        self._collection_interval = timedelta(seconds=collection_interval_seconds)
         self._log = structlog.get_logger(__name__)
 
-    async def run_target(self, target_id: int, *, force: bool = False) -> CollectionResult | None:
-        async with self._uow_factory.claim_target(
-            target_id,
-            now=self._clock(),
-            collection_interval=self._collection_interval,
-            force=force,
-        ) as claim:
+    async def run_target(self, target_id: int) -> CollectionResult | None:
+        async with self._uow_factory.claim_target(target_id) as claim:
             if claim is None:
                 return None
             return await self._run_claimed_target(claim)
@@ -172,17 +169,21 @@ class ArticleCollectionService:
         )
         return result
 
-    async def run_due_targets(self, *, batch_size: int) -> list[CollectionResult]:
-        results: list[CollectionResult] = []
-        for _ in range(batch_size):
-            async with self._uow_factory.claim_target(
-                now=self._clock(),
-                collection_interval=self._collection_interval,
-            ) as claim:
-                if claim is None:
-                    break
-                try:
-                    results.append(await self._run_claimed_target(claim))
-                except Exception:
-                    continue
-        return results
+    async def run_all_targets(self) -> CollectionBatchResult:
+        async with self._uow_factory() as uow:
+            target_ids = await uow.targets.list_enabled_ids()
+
+        batch = CollectionBatchResult()
+        for target_id in target_ids:
+            try:
+                result = await self.run_target(target_id)
+            except Exception as error:
+                batch.failed.append(
+                    CollectionFailure(target_id=target_id, error_type=type(error).__name__)
+                )
+                continue
+            if result is None:
+                batch.skipped_target_ids.append(target_id)
+            else:
+                batch.completed.append(result)
+        return batch

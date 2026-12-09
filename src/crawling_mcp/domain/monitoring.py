@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -19,23 +19,8 @@ class CrawlTarget(BaseModel):
     enabled: bool = True
     last_crawled_at: datetime | None = None
 
-    def scheduled_crawl_at(self, collection_interval: timedelta) -> datetime | None:
-        if self.last_crawled_at is None:
-            return None
-        return self.last_crawled_at + collection_interval
-
-    def is_due(self, now: datetime, *, collection_interval: timedelta) -> bool:
-        if not self.enabled:
-            return False
-        due_at = self.scheduled_crawl_at(collection_interval)
-        return due_at is None or due_at <= now
-
     def to_crawl_request(self) -> CrawlRequest:
         return CrawlRequest(start_url=self.url)
-
-
-class CrawlTargetStatus(CrawlTarget):
-    next_crawl_at: datetime | None
 
 
 class CrawlTargetCreate(BaseModel):
@@ -71,3 +56,14 @@ class CollectionResult(BaseModel):
         if self.discovered_articles != self.inserted_articles + self.duplicate_articles:
             raise ValueError("discovered articles must equal inserted plus duplicate articles")
         return self
+
+
+class CollectionFailure(BaseModel):
+    target_id: int
+    error_type: str
+
+
+class CollectionBatchResult(BaseModel):
+    completed: list[CollectionResult] = Field(default_factory=list)
+    failed: list[CollectionFailure] = Field(default_factory=list)
+    skipped_target_ids: list[int] = Field(default_factory=list)

@@ -22,8 +22,3 @@ crawl_target = sa.Table(
     sa.Column("enabled", sa.Boolean(), nullable=False, server_default=sa.true()),
     sa.Column("last_crawled_at", sa.DateTime(timezone=True), nullable=True),
 )
-sa.Index(
-    "ix_crawl_target_due",
-    crawl_target.c.enabled,
-    crawl_target.c.last_crawled_at,
-)

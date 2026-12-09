@@ -5,7 +5,7 @@ import pytest
 from crawling_mcp.adapters.outbound.persistence.memory_repository import InMemoryRepository
 from crawling_mcp.adapters.outbound.persistence.monitoring_memory import InMemoryMonitoringStore
 from crawling_mcp.adapters.outbound.persistence.postgres import PostgresMonitoringStore
-from crawling_mcp.bootstrap import build_container, build_worker_container
+from crawling_mcp.bootstrap import build_collection_container, build_container
 from crawling_mcp.bootstrap.config import IcebergSettings, Settings
 
 
@@ -28,6 +28,6 @@ def test_postgres_container_combines_postgres_state_and_iceberg_articles(
     assert isinstance(container.monitoring_store, PostgresMonitoringStore)
 
 
-def test_worker_requires_shared_postgres_storage() -> None:
+def test_collection_cli_requires_shared_postgres_storage() -> None:
     with pytest.raises(ValueError, match="postgres"):
-        build_worker_container(Settings(_env_file=None, repository="file"))
+        build_collection_container(Settings(_env_file=None, repository="file"))

@@ -92,14 +92,12 @@ def service(
     runner: FakeRunner,
     clock: MutableClock,
     candidates: list[ArticleCandidate],
-    collection_interval_seconds: int = 300,
 ) -> ArticleCollectionService:
     return ArticleCollectionService(
         crawler=runner,
         article_extractors=ArticleExtractorRegistry(default=FakeExtractor(candidates)),
         uow_factory=store,
         clock=clock,
-        collection_interval_seconds=collection_interval_seconds,
     )
 
 
@@ -122,7 +120,7 @@ async def test_collects_only_in_window_and_records_attempt() -> None:
         candidate("https://example.com/no-date", None),
     ]
 
-    result = await service(store, FakeRunner(), clock, candidates).run_target(target.id, force=True)
+    result = await service(store, FakeRunner(), clock, candidates).run_target(target.id)
 
     assert result is not None
     assert result.discovered_articles == result.inserted_articles == 1
@@ -149,12 +147,10 @@ async def test_overlap_reobservation_is_duplicate_and_does_not_update_article() 
     first_candidate = candidate(
         "https://example.com/article", clock.value - timedelta(minutes=1), "원문"
     )
-    first = await service(store, FakeRunner(), clock, [first_candidate]).run_target(
-        target.id, force=True
-    )
+    first = await service(store, FakeRunner(), clock, [first_candidate]).run_target(target.id)
     clock.value += timedelta(minutes=1)
     edited = first_candidate.model_copy(update={"content": "수정 본문"})
-    second = await service(store, FakeRunner(), clock, [edited]).run_target(target.id, force=True)
+    second = await service(store, FakeRunner(), clock, [edited]).run_target(target.id)
 
     assert first is not None and first.inserted_articles == 1
     assert second is not None and second.duplicate_articles == 1
@@ -171,10 +167,10 @@ async def test_manual_runs_do_not_overlap() -> None:
     async with store() as uow:
         target = await uow.targets.create(CrawlTargetCreate(url="https://example.com/news"))
     collection = service(store, runner, clock, [])
-    first = asyncio.create_task(collection.run_target(target.id, force=True))
+    first = asyncio.create_task(collection.run_target(target.id))
     await runner.started.wait()
 
-    second = await collection.run_target(target.id, force=True)
+    second = await collection.run_target(target.id)
     runner.release.set()
 
     assert second is None
@@ -182,41 +178,36 @@ async def test_manual_runs_do_not_overlap() -> None:
 
 
 @pytest.mark.asyncio
-async def test_failed_target_waits_for_the_common_interval() -> None:
+async def test_batch_attempts_all_enabled_targets_once_and_reports_failures_and_locks() -> None:
     now = datetime(2026, 8, 10, 1, 10, tzinfo=UTC)
-    clock = MutableClock(now)
     store = InMemoryMonitoringStore()
     runner = FakeRunner()
     async with store() as uow:
-        target = await uow.targets.create(CrawlTargetCreate(url="https://example.com/fail"))
-    runner.fail.add(target.url)
+        targets = [
+            await uow.targets.create(CrawlTargetCreate(url=f"https://example.com/{index}"))
+            for index in range(103)
+        ]
+        await uow.targets.create(
+            CrawlTargetCreate(url="https://example.com/disabled", enabled=False)
+        )
+    failing, locked, *remaining = targets
+    runner.fail.add(failing.url)
+    collection = service(store, runner, MutableClock(now), [])
 
-    collection = service(store, runner, clock, [], collection_interval_seconds=600)
-    assert await collection.run_due_targets(batch_size=1) == []
+    async with store.claim_target(locked.id):
+        batch = await collection.run_all_targets()
 
-    async with store() as uow:
-        stored = await uow.targets.get(target.id)
-    assert stored is not None
-    assert stored.last_crawled_at == now
+    assert [result.target_id for result in batch.completed] == [target.id for target in remaining]
+    assert [(failure.target_id, failure.error_type) for failure in batch.failed] == [
+        (failing.id, "TimeoutError")
+    ]
+    assert batch.skipped_target_ids == [locked.id]
+    assert runner.calls == [failing.url, *(target.url for target in remaining)]
 
     runner.fail.clear()
-    clock.value += timedelta(seconds=599)
-    assert await collection.run_due_targets(batch_size=1) == []
-    clock.value += timedelta(seconds=1)
-    retried = await collection.run_due_targets(batch_size=1)
-
-    assert [result.target_id for result in retried] == [target.id]
-    assert runner.calls == [target.url, target.url]
-    async with store() as uow:
-        stored = await uow.targets.get(target.id)
-    assert stored is not None
-    assert stored.last_crawled_at == clock.value
-
-    clock.value += timedelta(seconds=599)
-    assert await collection.run_due_targets(batch_size=1) == []
-    clock.value += timedelta(seconds=1)
-    assert [result.target_id for result in await collection.run_due_targets(batch_size=1)] == [
-        target.id
+    next_batch = await collection.run_all_targets()
+    assert [result.target_id for result in next_batch.completed] == [
+        target.id for target in targets
     ]
 
 
@@ -229,7 +220,7 @@ async def test_partial_page_failure_records_attempt() -> None:
         target = await uow.targets.create(CrawlTargetCreate(url="https://example.com/partial"))
 
     with pytest.raises(IncompleteCollectionError) as failure:
-        await service(store, PartialFailureRunner(), clock, []).run_target(target.id, force=True)
+        await service(store, PartialFailureRunner(), clock, []).run_target(target.id)
 
     async with store() as uow:
         stored = await uow.targets.get(target.id)
@@ -246,7 +237,7 @@ async def test_cancelled_crawl_releases_target_without_finishing_attempt() -> No
         target = await uow.targets.create(CrawlTargetCreate(url="https://example.com/news"))
     runner = BlockingRunner()
     collection = service(store, runner, clock, [])
-    active = asyncio.create_task(collection.run_target(target.id, force=True))
+    active = asyncio.create_task(collection.run_target(target.id))
     await runner.started.wait()
     active.cancel()
     with pytest.raises(asyncio.CancelledError):

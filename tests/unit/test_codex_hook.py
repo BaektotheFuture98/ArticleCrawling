@@ -12,7 +12,7 @@ HOOKS = Path(__file__).resolve().parents[2] / ".codex"
 @pytest.mark.parametrize(
     ("command", "blocked"),
     [
-        ("uv run --locked pytest -q tests/unit/test_worker.py", False),
+        ("uv run --locked pytest -q tests/unit/test_article_collection_service.py", False),
         ("cat .env.example && git status --short", False),
         ("git diff -- .env.example data/auth/.gitkeep", False),
         ("docker compose config --quiet", False),
@@ -31,6 +31,8 @@ HOOKS = Path(__file__).resolve().parents[2] / ".codex"
         ("cat '.env.local'", True),
         ("cat /tmp/Crawl_MCP/data/auth/session.json", True),
         ("uv run python -m crawling_mcp.worker", True),
+        ("uv run crawlctl run-all", True),
+        ("uv run python -m crawling_mcp run-all", True),
         ("uv run article-crawling-worker", True),
         ("uv run alembic upgrade head", True),
         ("uv run python -m alembic upgrade head", True),
@@ -42,12 +44,12 @@ HOOKS = Path(__file__).resolve().parents[2] / ".codex"
         ("docker compose config", True),
         ("docker compose convert", True),
         ("docker compose config --quiet --environment", True),
-        ("docker compose run --rm crawler-worker", True),
+        ("docker compose run --rm crawler-job", True),
         ("docker compose run --rm migrate", True),
-        ("docker compose --profile test run --rm -T crawler-worker", True),
+        ("docker compose --profile test run --rm -T crawler-job", True),
         ("git status --short && docker compose -f docker-compose.yml up -d", True),
         ("git status --short\ndocker compose up -d", True),
-        ("docker compose --profile test up -d test-site crawler-worker", True),
+        ("docker compose --profile test up -d test-site crawler-job", True),
         ("docker compose -f custom.yml --profile test up -d test-site", True),
     ],
 )

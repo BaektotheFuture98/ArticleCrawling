@@ -22,4 +22,5 @@ RUN mkdir -p data/auth data/results data/failures data/screenshots \
 
 USER crawling
 
-ENTRYPOINT ["/app/.venv/bin/python", "-m", "crawling_mcp.worker"]
+ENTRYPOINT ["/app/.venv/bin/crawlctl"]
+CMD ["run-all"]

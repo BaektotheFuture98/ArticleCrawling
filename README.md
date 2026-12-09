@@ -1,8 +1,8 @@
 # ArticleCrawling
 
 등록된 언론사 섹션에서 새로 발행된 기사를 수집해 Garage(S3)의 Iceberg 테이블에 저장합니다.
-PostgreSQL의 수집 대상 테이블은 URL과 스케줄 상태를 관리합니다. `crawlctl`로 수집 대상을
-등록하고 배치를 실행하거나, Worker를 상시 실행해 주기적으로 수집할 수 있습니다.
+PostgreSQL에는 수집 대상 URL과 마지막 시도 시각을 저장합니다. `crawlctl`로 대상을 등록하고
+수집을 실행합니다. 정기 실행은 Kubernetes CronJob에 등록합니다.
 
 ## 수집 계약
 
@@ -31,7 +31,7 @@ start = base - 5분 30초
 
 ```text
 Adapters Inbound                   Bootstrap
-  crawlctl / Worker                    composition, config, logging
+  crawlctl                             composition, config, logging
           │                                      │
           ▼                                      ▼
 Application ── inbound/outbound ports ── Adapters Outbound
@@ -55,8 +55,7 @@ src/crawling_mcp/
 │       └── outbound/
 ├── adapters/
 │   ├── inbound/
-│   │   ├── cli.py
-│   │   └── worker/
+│   │   └── cli.py
 │   └── outbound/
 │       ├── authentication/
 │       ├── crawling/
@@ -91,9 +90,9 @@ cp .env.example .env
 ```
 
 `.env.example`에는 로컬 PostgreSQL 접속 주소와 기본 테이블 `crawl_target`이 설정돼 있습니다.
-CLI나 Worker를 실행하기 전에 [PostgreSQL 접속 설정](#postgresql-접속-설정)을 확인하고,
+CLI를 실행하기 전에 [PostgreSQL 접속 설정](#postgresql-접속-설정)을 확인하고,
 `.env`에 [Iceberg 기사 저장 설정](#기사-저장-설정)을 입력합니다.
-Worker 주기와 브라우저 같은 옵션은 [설정 모델](src/crawling_mcp/bootstrap/config.py)의
+브라우저 같은 옵션은 [설정 모델](src/crawling_mcp/bootstrap/config.py)의
 기본값을 사용합니다. 값을 바꿀 때만 해당 `ARTICLE_CRAWLING_` 변수를 `.env`에 추가합니다.
 기존 로컬·배포 설정을 사용 중이면 환경변수 이름의 접두사를 `ARTICLE_CRAWLING_`으로 변경합니다.
 
@@ -110,18 +109,15 @@ docker compose exec -T postgres psql -U crawler -d crawling -v ON_ERROR_STOP=1 <
 
 ```bash
 uv run crawlctl add https://news.example.com/economy --publisher "예시신문"
-uv run crawlctl run-due
+uv run crawlctl run-all
 ```
 
-계속 실행하려면 `uv run article-crawling-worker`를 실행합니다. Worker와 일회 실행은
-등록된 대상의 실행 시각과 PostgreSQL 행 잠금을 공유합니다.
-첫 수집은 등록 후 바로 실행할 수 있습니다. 이후 정기 실행은 마지막 시도가 끝난 시각
-`last_crawled_at`에서 기본 5분이 지난 뒤 가능합니다. 모든 대상의 주기를 바꾸려면
-`.env`에 `ARTICLE_CRAWLING_COLLECTION_INTERVAL_SECONDS`를 초 단위로 설정합니다.
+등록 직후 수집할 수 있습니다. `run-all`은 활성 대상을 한 번씩 처리한 뒤 종료합니다.
+정기 실행 주기는 [Kubernetes CronJob](#kubernetes-cronjob)에 설정합니다.
 
 ### 4. 종료
 
-Worker를 `Ctrl-C`로 종료한 뒤 로컬 PostgreSQL도 내립니다.
+수집이 끝나면 로컬 PostgreSQL을 내립니다.
 
 ```bash
 docker compose down
@@ -159,7 +155,7 @@ uv run crawlctl targets
 
 여러 섹션은 UTF-8 텍스트 파일에 한 줄에 URL 하나씩 적고 한 번에 등록할 수 있습니다.
 빈 줄과 `#`로 시작하는 줄은 건너뜁니다. 가져오기를 반복하면 URL이 같은 대상은 기존
-설정과 실행 상태를 그대로 사용합니다. 파일은 등록할 때만 읽고, Worker와 배치는
+설정과 실행 상태를 그대로 사용합니다. 파일은 등록할 때만 읽고, 수집 명령은
 PostgreSQL에 등록된 대상을 조회합니다.
 
 ```text
@@ -178,26 +174,24 @@ uv run crawlctl article ARTICLE_UUID
 ```
 
 `42`에는 `add` 또는 `targets`가 반환한 정수 ID를, `ARTICLE_UUID`에는 Iceberg의 기사 ID를 넣습니다.
-`status`는 대상의 현재 상태와 다음 실행 시각을 반환합니다. 전체 본문은 `article`에서 조회합니다.
+`status`는 활성화 여부와 마지막 수집 시도 시각을 포함한 대상 정보를 반환합니다.
+전체 본문은 `article`에서 조회합니다.
 명령 결과는 stdout의 JSON으로, 실행 로그는 stderr로 출력합니다.
 
-cron 같은 외부 스케줄러에서는 `uv run crawlctl run-due`를 반복 실행합니다. 한 번에
-`ARTICLE_CRAWLING_WORKER_BATCH_SIZE` 범위의 수집 대상을 처리하고 종료합니다. 결과에는
-완료된 대상이 들어가고, 실패 상세는 실행 로그에서 확인할 수 있습니다.
+`crawlctl run-all`은 시작 시 PostgreSQL에서 활성 대상 ID를 조회해 순서대로 한 번씩 처리합니다.
+다른 실행이 잠갔거나 그사이 비활성화된 대상은 건너뜁니다. JSON 결과의 `completed`, `failed`,
+`skipped_target_ids`에 처리 결과가 들어갑니다. 대상이 실패해도 나머지를 처리한 뒤 종료 코드 1을 반환합니다.
 
 ## 동작 과정
 
-1. Worker가 `FOR UPDATE SKIP LOCKED`로 실행할 대상 한 건을 잠급니다. 그 시도가 끝나거나 연결이 끊기면 잠금이 해제됩니다.
+1. 수집 명령이 `FOR UPDATE SKIP LOCKED`로 실행할 대상 한 건을 잠급니다. 그 시도가 끝나거나 연결이 끊기면 잠금이 해제됩니다.
 2. 직전 시도 시각과 현재 시각으로 이번 `CollectionWindow`를 계산합니다.
 3. Playwright Chromium으로 목록과 기사를 엽니다. 기사 본문이 비어 있으면 같은 탭에서 요청 제한 시간
    안에 최대 5초 동안 본문 텍스트를 기다립니다. 그 뒤에도 비어 있으면 페이지 실패로 기록합니다.
 4. `ArticleExtractor`가 JSON-LD, OpenGraph, semantic article에서 후보를 추출합니다.
 5. `published_at`이 윈도우 밖이거나 timezone이 없으면 건너뜁니다.
 6. canonical URL로 잠금을 잡고 Iceberg에 처음 보는 기사를 저장합니다.
-7. 시도가 끝나면 `last_crawled_at`을 기록합니다. 실패한 대상도 다음 공통 수집 주기에 다시 실행합니다.
-
-한 target의 실패는 다음 target 실행을 중단하지 않습니다. 실행별 집계는 Worker 로그와
-`crawlctl run`·`run-due`의 실행 결과에서 확인할 수 있습니다.
+7. 시도가 끝나면 `last_crawled_at`을 기록합니다. 실패한 대상이 활성 상태이면 다음 CronJob 실행에서 다시 시도합니다.
 
 ## 기사 저장 설정
 
@@ -223,7 +217,7 @@ Iceberg에 저장한 뒤 대상 상태 갱신에 실패하면, 재처리 시 can
 
 ## PostgreSQL 접속 설정
 
-호스트에서 `crawlctl`이나 Worker를 실행할 때는 프로젝트 루트의 `.env`에 다음과 같이 설정합니다.
+호스트에서 `crawlctl`을 실행할 때는 프로젝트 루트의 `.env`에 다음과 같이 설정합니다.
 
 ```dotenv
 ARTICLE_CRAWLING_REPOSITORY=postgres
@@ -236,18 +230,17 @@ DSN의 `/crawling`은 데이터베이스 이름입니다. `ARTICLE_CRAWLING_POST
 `public.news_targets`처럼 `스키마.테이블명`을 쓸 수 있습니다. 이름에는 소문자, 숫자, 밑줄을
 사용할 수 있고 첫 글자는 소문자 또는 밑줄이어야 합니다.
 
-기본 Docker Compose의 Worker는 `postgres:5432/crawling`으로 접속하고 테이블명은 같은 `.env`에서
+기본 Docker Compose의 `crawler-job`은 `postgres:5432/crawling`으로 접속하고 테이블명은 같은 `.env`에서
 읽습니다. Iceberg의 기사 테이블은 `ARTICLE_CRAWLING_ICEBERG_TABLE`로 별도로 지정합니다.
 
 ## PostgreSQL 스키마 관리
 
 PostgreSQL은 수집 대상 테이블 하나에 `id`, `url`, `publisher`, `enabled`, `last_crawled_at`을 저장합니다.
-`crawlctl status`에 표시하는 정기 실행 시각은 `last_crawled_at`과 공통 주기로 계산합니다.
 수집 대상 ID는 PostgreSQL의 `BIGINT GENERATED ALWAYS AS IDENTITY`가 발급합니다.
 Iceberg 기사 ID는 canonical URL에서 파생한 UUIDv5입니다.
 
-새 DB에는 [초기 스키마 SQL](sql/postgres/schema.sql)을 한 번 적용합니다. 지정한 테이블은 CLI나
-Worker를 시작하기 전에 준비합니다.
+새 DB에는 [초기 스키마 SQL](sql/postgres/schema.sql)을 한 번 적용합니다. 지정한 테이블은
+수집 명령을 실행하기 전에 준비합니다.
 
 예를 들어 초기 SQL로 만든 `public.crawl_target`의 이름을 바꿔서 사용할 수 있습니다.
 
@@ -264,7 +257,7 @@ ARTICLE_CRAWLING_POSTGRES_TABLE=public.news_targets
 
 ### 기존 수집 대상 테이블 전환
 
-Worker와 예약 명령을 중지하고 대상 테이블을 백업합니다. 기존 ID가 UUID라면 먼저
+수집 실행과 CronJob 예약을 중지하고 대상 테이블을 백업합니다. 기존 ID가 UUID라면 먼저
 [ID 전환 SQL](sql/postgres/migrate_crawl_target_identity.sql)을 한 번 실행합니다. 기존 URL과 수집
 상태를 유지하고, UUID와 새 정수 ID의 매핑을 CSV로 기록합니다. 대상별 수집 주기,
 브라우저 모드, 로그인 프로필, 크롤링 옵션은 이 단계에서 제거됩니다.
@@ -293,7 +286,7 @@ psql -X -h 127.0.0.1 -p 54329 -U crawler -d crawling -v ON_ERROR_STOP=1 \
 
 `crawl_target` 외의 이름을 쓰는 경우 각 명령의 `psql` 앞에
 `PGOPTIONS='-c article_crawling.target_table=public.news_targets'`를 붙입니다. 전환에 성공하면
-새 버전의 Worker를 시작합니다. ID를 전환했다면 기존 스크립트의 대상 ID를 CSV에 나온 정수 ID로 바꿉니다.
+수집을 다시 시작합니다. ID를 전환했다면 기존 스크립트의 대상 ID를 CSV에 나온 정수 ID로 바꿉니다.
 
 기존 ID를 참조하는 외래 키가 있으면 전환 트랜잭션이 실패합니다. 이전 `crawl_run` 또는
 `article_discovery`가 남아 있다면 보관할 내용을 백업한 뒤 [정리 SQL](sql/postgres/drop_legacy_tables.sql)로
@@ -309,11 +302,10 @@ psql -X -h 127.0.0.1 -p 54329 -U crawler -d crawling -v ON_ERROR_STOP=1 \
 cp .env.example .env
 docker compose up -d --wait postgres
 docker compose exec -T postgres psql -U crawler -d crawling -v ON_ERROR_STOP=1 < sql/postgres/schema.sql
-docker compose up -d crawler-worker
-docker compose ps
+docker compose run --build --rm crawler-job
 ```
 
-위 SQL 명령은 새 DB를 준비할 때 한 번 실행합니다. 스키마가 준비되면 Worker를 시작합니다.
+위 SQL 명령은 새 DB를 준비할 때 한 번 실행합니다. `crawler-job`은 `crawlctl run-all`을 한 번 실행합니다.
 Iceberg REST 카탈로그와 Garage는 별도로 준비하고, 컨테이너에서 접속 가능한 주소를 `.env`에 설정합니다.
 
 개발용 인증 test site는 명시적인 test profile에서만 시작합니다.
@@ -322,6 +314,39 @@ Iceberg REST 카탈로그와 Garage는 별도로 준비하고, 컨테이너에�
 docker compose -f docker-compose.yml -f docker-compose.test.yml \
   --profile test up -d test-site
 ```
+
+## Kubernetes CronJob
+
+PostgreSQL 스키마를 준비하고 클러스터에서 접근할 수 있는 PostgreSQL, Iceberg REST 카탈로그,
+Garage 주소와 인증 정보를 `article-crawling-env` Secret에 준비합니다. 설정 키는
+[.env.example](.env.example)을 참고합니다. 아래 예시의 이미지와 실행 주기를 배포 환경에 맞게 지정합니다.
+
+```yaml
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: article-crawling
+spec:
+  schedule: "*/5 * * * *"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: crawler
+              image: registry.example.com/article-crawling:tag
+              args: ["run-all"]
+              envFrom:
+                - secretRef:
+                    name: article-crawling-env
+```
+
+예시는 5분마다 수집을 실행합니다. 같은 CronJob의 이전 Job이 실행 중이면 겹치는 실행을
+건너뜁니다. 일부 대상이 실패한 Job의 전체 재실행도 비활성화합니다.
+기존 상시 수집 프로세스가 있다면 종료한 뒤 CronJob으로 전환합니다.
 
 ## 인증 프로필
 

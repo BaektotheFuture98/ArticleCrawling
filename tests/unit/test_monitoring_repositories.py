@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 import pytest
 
@@ -13,27 +13,24 @@ from crawling_mcp.domain.monitoring import CrawlTargetCreate
 async def test_claim_is_exclusive_and_cannot_finish_after_closing() -> None:
     store = InMemoryMonitoringStore()
     now = datetime(2026, 8, 10, 1, 0, tzinfo=UTC)
-    interval = timedelta(minutes=5)
     async with store() as uow:
         target = await uow.targets.create(CrawlTargetCreate(url="https://example.com/new"))
-        await uow.targets.create(
+        disabled = await uow.targets.create(
             CrawlTargetCreate(url="https://example.com/disabled", enabled=False)
         )
 
-    async with store.claim_target(now=now, collection_interval=interval) as first:
+    async with store.claim_target(target.id) as first:
         assert first is not None and first.target.id == target.id
-        async with store.claim_target(
-            target.id, now=now, collection_interval=interval, force=True
-        ) as other:
+        async with store.claim_target(target.id) as other:
             assert other is None
     with pytest.raises(RuntimeError, match="target claim is closed"):
         await first.finish(completed_at=now)
 
-    async with store.claim_target(now=now, collection_interval=interval) as second:
+    async with store.claim_target(target.id) as second:
         assert second is not None and second.target.id == target.id
         await second.finish(completed_at=now)
-    async with store.claim_target(now=now, collection_interval=interval) as off_schedule:
-        assert off_schedule is None
+    async with store.claim_target(disabled.id) as skipped:
+        assert skipped is None
     async with store() as uow:
         stored = await uow.targets.get(target.id)
     assert stored is not None and stored.last_crawled_at == now

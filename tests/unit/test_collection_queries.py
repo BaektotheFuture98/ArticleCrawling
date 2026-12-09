@@ -15,8 +15,7 @@ from crawling_mcp.domain.monitoring import (
 
 
 class Runner:
-    async def run_target(self, target_id: int, *, force: bool = False) -> CollectionResult:
-        assert force
+    async def run_target(self, target_id: int) -> CollectionResult:
         return CollectionResult(target_id=target_id, crawl_run_id=uuid4())
 
 

@@ -200,12 +200,10 @@ def build_container(
         crawler=crawl_service,
         article_extractors=article_extractors,
         uow_factory=monitoring_store,
-        collection_interval_seconds=configured.collection_interval_seconds,
     )
     collection_query_service = CollectionQueryService(
         uow_factory=monitoring_store,
         monitoring=collection_service,
-        collection_interval_seconds=configured.collection_interval_seconds,
     )
     return ApplicationContainer(
         egress_proxy=egress_proxy,
@@ -219,9 +217,9 @@ def build_container(
     )
 
 
-def build_worker_container(settings: Settings | None = None) -> ApplicationContainer:
-    """Build a worker process graph that uses durable PostgreSQL state."""
+def build_collection_container(settings: Settings | None = None) -> ApplicationContainer:
+    """Build the collection CLI process graph that uses durable PostgreSQL state."""
     configured = settings or Settings()
     if configured.repository != "postgres":
-        raise ValueError("crawler worker requires repository=postgres")
+        raise ValueError("collection CLI requires repository=postgres")
     return build_container(configured)

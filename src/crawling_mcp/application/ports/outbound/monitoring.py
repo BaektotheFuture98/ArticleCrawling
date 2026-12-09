@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import builtins
 from contextlib import AbstractAsyncContextManager
-from datetime import datetime, timedelta
+from datetime import datetime
 from types import TracebackType
 from typing import Protocol
 from uuid import UUID
@@ -37,6 +37,8 @@ class TargetRepository(Protocol):
     async def list(
         self, *, enabled: bool | None = None, limit: int = 100
     ) -> builtins.list[CrawlTarget]: ...
+
+    async def list_enabled_ids(self) -> builtins.list[int]: ...
 
     async def save(self, target: CrawlTarget) -> CrawlTarget: ...
 
@@ -79,11 +81,4 @@ class MonitoringUnitOfWork(Protocol):
 class MonitoringUnitOfWorkFactory(Protocol):
     def __call__(self) -> MonitoringUnitOfWork: ...
 
-    def claim_target(
-        self,
-        target_id: int | None = None,
-        *,
-        now: datetime,
-        collection_interval: timedelta,
-        force: bool = False,
-    ) -> AbstractAsyncContextManager[TargetClaim | None]: ...
+    def claim_target(self, target_id: int) -> AbstractAsyncContextManager[TargetClaim | None]: ...

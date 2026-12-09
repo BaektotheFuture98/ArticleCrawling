@@ -1,5 +1,5 @@
 services:
-  crawler-worker:
+  crawler-job:
     environment:
       ARTICLE_CRAWLING_ALLOW_PRIVATE_NETWORKS: "true"
       ARTICLE_CRAWLING_DOMAIN_ALLOWLIST: '["test-site"]'

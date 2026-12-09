@@ -23,7 +23,6 @@ BEGIN
             DROP COLUMN IF EXISTS next_crawl_at',
         target_table
     );
-    EXECUTE format('CREATE INDEX ON %s (enabled, last_crawled_at)', target_table);
 END;
 $$;
 

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -18,20 +17,7 @@ def target(**updates: object) -> CrawlTarget:
     return CrawlTarget.model_validate(values)
 
 
-def test_enabled_target_is_due_at_next_crawl_time() -> None:
-    now = datetime(2026, 8, 10, 1, 0, tzinfo=UTC)
-    interval = timedelta(minutes=5)
-    last_crawled_at = now - interval
-
-    assert target().is_due(now, collection_interval=interval)
-    assert target(last_crawled_at=last_crawled_at).is_due(now, collection_interval=interval)
-    assert not target(last_crawled_at=last_crawled_at + timedelta(seconds=1)).is_due(
-        now, collection_interval=interval
-    )
-    assert not target(enabled=False).is_due(now, collection_interval=interval)
-
-
-def test_target_uses_public_auto_crawl_with_default_limits() -> None:
+def test_target_uses_public_crawl_with_default_limits() -> None:
     request = target().to_crawl_request()
 
     assert request.start_url == "https://example.com"

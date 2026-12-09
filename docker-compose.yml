@@ -15,10 +15,9 @@ services:
       timeout: 3s
       retries: 20
 
-  crawler-worker:
+  crawler-job:
     build:
       context: .
-    entrypoint: ["/app/.venv/bin/python", "-m", "crawling_mcp.worker"]
     env_file:
       - path: .env.example
         required: true

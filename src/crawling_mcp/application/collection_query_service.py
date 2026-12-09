@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from datetime import timedelta
 from uuid import UUID
 
 from crawling_mcp.application.ports.inbound.collection import CollectionRunner
@@ -11,7 +10,6 @@ from crawling_mcp.domain.monitoring import (
     ConfigureTargetRequest,
     CrawlTarget,
     CrawlTargetCreate,
-    CrawlTargetStatus,
 )
 from crawling_mcp.domain.policies import normalize_url
 
@@ -24,11 +22,9 @@ class CollectionQueryService:
         *,
         uow_factory: MonitoringUnitOfWorkFactory,
         monitoring: CollectionRunner,
-        collection_interval_seconds: int = 300,
     ) -> None:
         self._uow_factory = uow_factory
         self._monitoring = monitoring
-        self._collection_interval = timedelta(seconds=collection_interval_seconds)
 
     async def register_targets(self, targets: list[CrawlTargetCreate]) -> list[CrawlTarget]:
         normalized = {
@@ -69,27 +65,19 @@ class CollectionQueryService:
             return await uow.targets.list(enabled=enabled, limit=min(max(limit, 1), 100))
 
     async def run_target(self, target_id: int) -> CollectionResult:
-        result = await self._monitoring.run_target(target_id, force=True)
+        result = await self._monitoring.run_target(target_id)
         if result is None:
             raise RuntimeError("target is disabled or already being collected")
         return result
 
     async def get_crawl_status(
         self, *, target_id: int | None = None, limit: int = 50
-    ) -> list[CrawlTargetStatus]:
+    ) -> list[CrawlTarget]:
         if target_id is None:
-            targets = await self.list_targets(limit=limit)
-        else:
-            async with self._uow_factory() as uow:
-                target = await uow.targets.get(target_id)
-            targets = [target] if target is not None else []
-        return [
-            CrawlTargetStatus(
-                **target.model_dump(),
-                next_crawl_at=target.scheduled_crawl_at(self._collection_interval),
-            )
-            for target in targets
-        ]
+            return await self.list_targets(limit=limit)
+        async with self._uow_factory() as uow:
+            target = await uow.targets.get(target_id)
+        return [target] if target is not None else []
 
     async def get_article(self, article_id: UUID) -> Article | None:
         async with self._uow_factory() as uow:

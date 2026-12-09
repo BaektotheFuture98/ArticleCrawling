@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from crawling_mcp.bootstrap.composition import ApplicationContainer
 
-__all__ = ["ApplicationContainer", "build_container", "build_worker_container"]
+__all__ = ["ApplicationContainer", "build_collection_container", "build_container"]
 
 
 def __getattr__(name: str) -> Any:

@@ -60,9 +60,6 @@ class Settings(BaseSettings):
         default="crawl_target",
         pattern=r"^[a-z_][a-z0-9_]{0,62}(\.[a-z_][a-z0-9_]{0,62})?$",
     )
-    collection_interval_seconds: int = Field(default=300, ge=10, le=31_536_000)
-    worker_poll_interval_seconds: float = Field(default=5.0, gt=0, le=300)
-    worker_batch_size: int = Field(default=10, ge=1, le=100)
     auth_profiles_path: Path = Path("config/auth_profiles.yaml")
     allow_private_networks: bool = False
     domain_allowlist: list[str] = Field(default_factory=list)
