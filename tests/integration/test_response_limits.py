@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import pytest
 
-from crawling_mcp.adapters.outbound.browser import BrowserManager
-from crawling_mcp.adapters.outbound.crawling.browser_engine import BrowserCrawlerEngine
-from crawling_mcp.adapters.outbound.extraction.pages.generic import GenericExtractor
-from crawling_mcp.adapters.outbound.extraction.pages.registry import ExtractorRegistry
-from crawling_mcp.adapters.outbound.network.security import UrlSecurityValidator
-from crawling_mcp.domain.errors import NavigationError
-from crawling_mcp.domain.models import CrawlContext, ScrapePageRequest
+from article_crawler.crawler.browser import BrowserManager
+from article_crawler.crawler.browser_engine import BrowserCrawlerEngine
+from article_crawler.crawler.security import UrlSecurityValidator
+from article_crawler.extractors.pages.generic import GenericExtractor
+from article_crawler.extractors.pages.registry import ExtractorRegistry
+from article_crawler.models.errors import NavigationError
+from article_crawler.models.models import CrawlContext, ScrapePageRequest
 
 
 @pytest.mark.integration

@@ -4,11 +4,11 @@ from pathlib import Path
 
 import pytest
 
-from crawling_mcp.adapters.outbound.authentication.saved_session import (
+from article_crawler.auth.saved_session import (
     AuthProfileStore,
     resolve_storage_path,
 )
-from crawling_mcp.domain.errors import AuthenticationRequiredError
+from article_crawler.models.errors import AuthenticationRequiredError
 
 
 def test_auth_profile_store_loads_non_secret_yaml(tmp_path: Path) -> None:

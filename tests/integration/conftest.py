@@ -8,7 +8,7 @@ import pytest_asyncio
 import uvicorn
 from fastapi.responses import HTMLResponse
 
-from crawling_mcp.test_site import create_test_site
+from article_crawler.test_site import create_test_site
 
 
 def _free_port() -> int:

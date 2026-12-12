@@ -39,7 +39,7 @@ services:
     profiles: ["test"]
     build:
       context: .
-    entrypoint: ["/app/.venv/bin/python", "-m", "crawling_mcp.test_site"]
+    entrypoint: ["/app/.venv/bin/python", "-m", "article_crawler.test_site"]
     environment:
       TEST_SITE_USERNAME: ${TEST_SITE_USERNAME:-test-user}
       TEST_SITE_PASSWORD: ${TEST_SITE_PASSWORD:-test-password}

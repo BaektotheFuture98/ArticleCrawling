@@ -5,15 +5,15 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from crawling_mcp.adapters.outbound.extraction.articles import ArticleExtractorRegistry
-from crawling_mcp.adapters.outbound.persistence.monitoring_memory import InMemoryMonitoringStore
-from crawling_mcp.application.article_collection_service import (
+from article_crawler.extractors.articles import ArticleExtractorRegistry
+from article_crawler.models.articles import ArticleCandidate
+from article_crawler.models.models import CrawlExecution, CrawlRequest, CrawlResult, PageSnapshot
+from article_crawler.models.monitoring import CrawlTargetCreate
+from article_crawler.pipeline import (
     ArticleCollectionService,
     IncompleteCollectionError,
 )
-from crawling_mcp.domain.articles import ArticleCandidate
-from crawling_mcp.domain.models import CrawlExecution, CrawlRequest, CrawlResult, PageSnapshot
-from crawling_mcp.domain.monitoring import CrawlTargetCreate
+from article_crawler.repositories.monitoring_memory import InMemoryMonitoringStore
 
 
 class FakeExtractor:

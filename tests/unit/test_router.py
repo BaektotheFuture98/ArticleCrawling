@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from crawling_mcp.adapters.outbound.crawling.router import NavigationRegistry, PageRouter
-from crawling_mcp.domain.enums import PageType
-from crawling_mcp.domain.models import PageSnapshot
+from article_crawler.crawler.router import NavigationRegistry, PageRouter
+from article_crawler.models.enums import PageType
+from article_crawler.models.models import PageSnapshot
 
 
 def test_router_classifies_start_list_and_detail_pages() -> None:

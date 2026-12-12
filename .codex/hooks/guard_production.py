@@ -12,11 +12,10 @@ _ENV_FILE = re.compile(r"(?<![\w.-])\.env(?:\.[\w.-]+)?")
 _AUTH_PATH = re.compile(r"(?<![\w.-])data/auth(?:/[^\s\"';&|<>]*)?(?![\w./-])")
 _ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
 _PYTHON = re.compile(r"python(?:3(?:\.\d+)?)?")
-_MIGRATION_ACTIONS = {"upgrade", "downgrade", "stamp"}
-_CLI_OPERATIONS = (["run"], ["run-all"], ["run-due"], ["validate-session"])
+_CLI_OPERATIONS = (["run"], ["run-all"], ["validate-session"])
 _SHELL_SEPARATORS = ";&|()\n"
 
-_OPERATIONAL_COMMAND = "수집 실행과 DB 변경 전에 대상 환경을 확인하세요."
+_OPERATIONAL_COMMAND = "수집 실행 전에 대상 환경을 확인하세요."
 _COMPOSE_OPERATION = "Compose로 서비스나 DB를 기동하기 전에 대상 환경을 확인하세요."
 _COMPOSE_CONFIG = "Compose 설정 출력에 비밀값이 포함될 수 있습니다. config --quiet로 확인하세요."
 
@@ -122,21 +121,13 @@ def command_denial(words: list[str]) -> str | None:
         )
         if command[:1] == ["compose"]:
             return compose_denial(command[1:], local_docker=not options)
-    elif (
-        executable == "article-crawling-worker"
-        or (executable == "alembic" and _MIGRATION_ACTIONS.intersection(args))
-        or (executable == "crawlctl" and args[:1] in _CLI_OPERATIONS)
-    ):
+    elif executable == "crawlctl" and args[:1] in _CLI_OPERATIONS:
         return _OPERATIONAL_COMMAND
     elif _PYTHON.fullmatch(executable):
         for index, arg in enumerate(args):
             if arg == "-m" and index + 1 < len(args):
                 module = args[index + 1]
-                if (
-                    (module == "crawling_mcp" and args[index + 2 : index + 3] in _CLI_OPERATIONS)
-                    or module == "crawling_mcp.worker"
-                    or (module == "alembic" and _MIGRATION_ACTIONS.intersection(args[index + 2 :]))
-                ):
+                if module == "article_crawler" and args[index + 2 : index + 3] in _CLI_OPERATIONS:
                     return _OPERATIONAL_COMMAND
                 break
             if arg == "-c" or not arg.startswith("-"):

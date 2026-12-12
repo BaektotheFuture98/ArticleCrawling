@@ -8,12 +8,12 @@ from pyiceberg.catalog import Catalog
 from pyiceberg.exceptions import NoSuchTableError
 from pyiceberg.table import Table
 
-from crawling_mcp.adapters.outbound.persistence.iceberg import (
+from article_crawler.config import IcebergSettings
+from article_crawler.models.articles import ArticleCandidate
+from article_crawler.repositories.iceberg import (
     _ARTICLE_SCHEMA,
     IcebergArticleRepository,
 )
-from crawling_mcp.bootstrap.config import IcebergSettings
-from crawling_mcp.domain.articles import ArticleCandidate
 
 
 @pytest.mark.asyncio

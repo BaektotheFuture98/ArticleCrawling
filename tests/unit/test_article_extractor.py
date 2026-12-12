@@ -2,8 +2,8 @@ from datetime import UTC, datetime
 
 import pytest
 
-from crawling_mcp.adapters.outbound.extraction.articles.structured import StructuredArticleExtractor
-from crawling_mcp.domain.models import PageSnapshot
+from article_crawler.extractors.articles.structured import StructuredArticleExtractor
+from article_crawler.models.models import PageSnapshot
 
 
 @pytest.mark.asyncio

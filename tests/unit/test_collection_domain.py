@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from crawling_mcp.domain.collection.entities import CollectionWindow
-from crawling_mcp.domain.collection.policies import DiscoveryWindowPolicy
-from crawling_mcp.domain.monitoring import CrawlTarget
+from article_crawler.models.collection.entities import CollectionWindow
+from article_crawler.models.collection.policies import DiscoveryWindowPolicy
+from article_crawler.models.monitoring import CrawlTarget
 
 
 def test_first_crawl_looks_back_from_now() -> None:

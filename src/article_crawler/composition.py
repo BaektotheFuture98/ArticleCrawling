@@ -1,0 +1,225 @@
+from __future__ import annotations
+
+from typing import Protocol, cast
+
+from sqlalchemy.ext.asyncio import create_async_engine
+
+from article_crawler.auth.environment_secrets import (
+    EnvironmentSecretProvider,
+)
+from article_crawler.auth.example_login import ExampleLoginAdapter
+from article_crawler.auth.no_auth import NoAuthAdapter
+from article_crawler.auth.registry import AuthRegistry
+from article_crawler.auth.saved_session import (
+    AuthProfileStore,
+    resolve_storage_path,
+)
+from article_crawler.auth.service import AuthService
+from article_crawler.config import IcebergSettings, Settings
+from article_crawler.crawler.artifacts import FailureArtifactWriter
+from article_crawler.crawler.browser import BrowserManager
+from article_crawler.crawler.browser_engine import BrowserCrawlerEngine
+from article_crawler.crawler.egress_proxy import SafeEgressProxy
+from article_crawler.crawler.robots import RobotsTxtChecker
+from article_crawler.crawler.router import (
+    ExampleNavigationAdapter,
+    NavigationRegistry,
+    PageRouter,
+)
+from article_crawler.crawler.security import UrlSecurityValidator
+from article_crawler.crawler.service import CrawlService
+from article_crawler.extractors.articles import (
+    ArticleExtractorRegistry,
+    StructuredArticleExtractor,
+)
+from article_crawler.extractors.pages.example import ExampleExtractor
+from article_crawler.extractors.pages.generic import GenericExtractor
+from article_crawler.extractors.pages.registry import ExtractorRegistry
+from article_crawler.models.models import CrawlLimits
+from article_crawler.pipeline import ArticleCollectionService
+from article_crawler.protocols.monitoring import MonitoringUnitOfWorkFactory
+from article_crawler.protocols.repository import CrawlRepository
+from article_crawler.repositories.file_repository import FileRepository
+from article_crawler.repositories.iceberg import IcebergArticleRepository
+from article_crawler.repositories.memory_repository import InMemoryRepository
+from article_crawler.repositories.monitoring_memory import InMemoryMonitoringStore
+from article_crawler.repositories.postgres import PostgresMonitoringStore
+from article_crawler.target_commands import CollectionQueryService
+
+
+class MonitoringStore(MonitoringUnitOfWorkFactory, Protocol):
+    """Unit-of-work factory with process lifecycle ownership."""
+
+    async def close(self) -> None: ...
+
+
+class ApplicationContainer:
+    """Composition root and lifecycle owner for all long-lived dependencies."""
+
+    def __init__(
+        self,
+        *,
+        egress_proxy: SafeEgressProxy,
+        browser: BrowserManager,
+        article_extractor_registry: ArticleExtractorRegistry,
+        auth_service: AuthService,
+        crawl_service: CrawlService,
+        monitoring_store: MonitoringStore,
+        collection_service: ArticleCollectionService,
+        collection_query_service: CollectionQueryService,
+    ) -> None:
+        self.egress_proxy = egress_proxy
+        self.browser = browser
+        self.article_extractor_registry = article_extractor_registry
+        self.auth_service = auth_service
+        self.crawl_service = crawl_service
+        self.monitoring_store = monitoring_store
+        self.collection_service = collection_service
+        self.collection_query_service = collection_query_service
+        self._started = False
+
+    async def start(self) -> None:
+        """Start the shared Playwright browser once."""
+        if self._started:
+            return
+        await self.egress_proxy.start()
+        try:
+            await self.browser.start()
+        except Exception:
+            await self.egress_proxy.close()
+            raise
+        self._started = True
+
+    async def close(self) -> None:
+        """Close services and the shared browser in dependency order."""
+        try:
+            await self.crawl_service.close()
+        finally:
+            try:
+                monitoring_store = getattr(self, "monitoring_store", None)
+                if monitoring_store is not None:
+                    await monitoring_store.close()
+            finally:
+                try:
+                    await self.browser.close()
+                finally:
+                    await self.egress_proxy.close()
+                    self._started = False
+
+
+def build_container(
+    settings: Settings | None = None, *, iceberg_settings: IcebergSettings | None = None
+) -> ApplicationContainer:
+    """Build the dependency graph without starting external resources."""
+    configured = settings or Settings()
+    validator = UrlSecurityValidator(
+        domain_allowlist=configured.domain_allowlist,
+        allow_private_networks=configured.allow_private_networks,
+        resolver_timeout_seconds=configured.dns_timeout_seconds,
+        max_dns_answers=configured.max_dns_answers,
+    )
+    egress_proxy = SafeEgressProxy(
+        validator=validator,
+        connect_timeout_seconds=configured.egress_connect_timeout_seconds,
+        max_upstream_bytes=configured.max_egress_bytes_per_connection,
+    )
+    extractors = ExtractorRegistry(default=GenericExtractor())
+    article_extractors = ArticleExtractorRegistry(default=StructuredArticleExtractor())
+    navigation = NavigationRegistry()
+    auth_registry = AuthRegistry(default=NoAuthAdapter())
+    profiles = AuthProfileStore.from_yaml(configured.auth_profiles_path)
+    for profile_name in profiles.names():
+        profile = profiles.get(profile_name)
+        if profile.adapter == "example_login":
+            auth_registry.register(
+                profile.domain, ExampleLoginAdapter(configured.test_site_base_url)
+            )
+            extractors.register(profile.domain, ExampleExtractor())
+            navigation.register(profile.domain, ExampleNavigationAdapter())
+    repository: CrawlRepository
+    monitoring_store: MonitoringStore
+    if configured.repository == "memory":
+        repository = InMemoryRepository()
+        monitoring_store = cast(MonitoringStore, InMemoryMonitoringStore())
+    elif configured.repository == "postgres":
+        if iceberg_settings is None:
+            iceberg_settings = IcebergSettings()  # type: ignore[call-arg]
+        articles = IcebergArticleRepository(iceberg_settings)
+        engine = create_async_engine(configured.postgres_dsn)
+        repository = InMemoryRepository()
+        monitoring_store = cast(
+            MonitoringStore,
+            PostgresMonitoringStore(engine, articles, table_name=configured.postgres_table),
+        )
+    else:
+        repository = FileRepository(configured.data_dir / "results")
+        monitoring_store = cast(MonitoringStore, InMemoryMonitoringStore())
+    browser = BrowserManager(
+        headless=configured.browser_headless,
+        max_contexts=configured.browser_max_contexts,
+        egress_proxy=egress_proxy,
+    )
+    artifacts = FailureArtifactWriter(configured.data_dir / "failures")
+    auth_service = AuthService(
+        profiles=profiles,
+        registry=auth_registry,
+        browser=browser,
+        auth_root=configured.data_dir / "auth",
+        secrets=EnvironmentSecretProvider(),
+        storage_path_resolver=resolve_storage_path,
+        artifacts=artifacts,
+    )
+    router = PageRouter(registry=navigation)
+    robots = RobotsTxtChecker(validator=validator, egress_proxy=egress_proxy)
+    browser_engine = BrowserCrawlerEngine(
+        validator=validator,
+        extractors=extractors,
+        browser=browser,
+        router=router,
+        artifacts=artifacts,
+        robots=robots,
+        max_content_bytes=configured.max_content_bytes,
+        max_links_per_page=configured.max_links_per_page,
+    )
+    crawl_service = CrawlService(
+        validator=validator,
+        engine=browser_engine,
+        extractors=extractors,
+        repository=repository,
+        auth=auth_service,
+        limits=CrawlLimits(
+            max_pages=configured.max_pages_limit,
+            max_depth=configured.max_depth_limit,
+            max_request_retries=configured.max_request_retries_limit,
+            request_timeout_seconds=configured.request_timeout_limit_seconds,
+            job_timeout_seconds=configured.job_timeout_limit_seconds,
+            max_concurrency=configured.max_concurrency_limit,
+        ),
+    )
+    collection_service = ArticleCollectionService(
+        crawler=crawl_service,
+        article_extractors=article_extractors,
+        uow_factory=monitoring_store,
+    )
+    collection_query_service = CollectionQueryService(
+        uow_factory=monitoring_store,
+        monitoring=collection_service,
+    )
+    return ApplicationContainer(
+        egress_proxy=egress_proxy,
+        browser=browser,
+        article_extractor_registry=article_extractors,
+        auth_service=auth_service,
+        crawl_service=crawl_service,
+        monitoring_store=monitoring_store,
+        collection_service=collection_service,
+        collection_query_service=collection_query_service,
+    )
+
+
+def build_collection_container(settings: Settings | None = None) -> ApplicationContainer:
+    """Build the collection CLI process graph that uses durable PostgreSQL state."""
+    configured = settings or Settings()
+    if configured.repository != "postgres":
+        raise ValueError("collection CLI requires repository=postgres")
+    return build_container(configured)

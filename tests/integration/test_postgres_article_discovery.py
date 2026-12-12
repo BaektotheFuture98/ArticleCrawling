@@ -9,15 +9,15 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
-from crawling_mcp.adapters.outbound.extraction.articles import ArticleExtractorRegistry
-from crawling_mcp.adapters.outbound.persistence.iceberg import IcebergArticleRepository
-from crawling_mcp.adapters.outbound.persistence.postgres import PostgresMonitoringStore
-from crawling_mcp.application.article_collection_service import ArticleCollectionService
-from crawling_mcp.bootstrap.composition import build_container
-from crawling_mcp.bootstrap.config import IcebergSettings, Settings
-from crawling_mcp.domain.articles import ArticleCandidate
-from crawling_mcp.domain.models import CrawlExecution, CrawlRequest, CrawlResult, PageSnapshot
-from crawling_mcp.domain.monitoring import ConfigureTargetRequest, CrawlTargetCreate
+from article_crawler.composition import build_container
+from article_crawler.config import IcebergSettings, Settings
+from article_crawler.extractors.articles import ArticleExtractorRegistry
+from article_crawler.models.articles import ArticleCandidate
+from article_crawler.models.models import CrawlExecution, CrawlRequest, CrawlResult, PageSnapshot
+from article_crawler.models.monitoring import ConfigureTargetRequest, CrawlTargetCreate
+from article_crawler.pipeline import ArticleCollectionService
+from article_crawler.repositories.iceberg import IcebergArticleRepository
+from article_crawler.repositories.postgres import PostgresMonitoringStore
 
 _DSN = "postgresql+asyncpg://crawler:crawler@127.0.0.1:54329/crawling"
 

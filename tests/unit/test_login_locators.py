@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from crawling_mcp.adapters.outbound.authentication.example_login import choose_usable_locator
-from crawling_mcp.domain.errors import AuthenticationFailedError
+from article_crawler.auth.example_login import choose_usable_locator
+from article_crawler.models.errors import AuthenticationFailedError
 
 
 class FakeLocator:

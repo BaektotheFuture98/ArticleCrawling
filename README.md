@@ -27,49 +27,33 @@ start = base - 5분 30초
 
 ## 아키텍처
 
-레이어 기반 헥사고날 구조입니다. 의존 방향은 안쪽을 향합니다.
+`crawlctl run-all`은 `main.py`에서 시작합니다. `cli.py`가 명령을 해석하고
+`pipeline.py`가 활성 대상을 한 건씩 잠가 수집합니다.
 
 ```text
-Adapters Inbound                   Bootstrap
-  crawlctl                             composition, config, logging
-          │                                      │
-          ▼                                      ▼
-Application ── inbound/outbound ports ── Adapters Outbound
-  CrawlService                         Chromium / extraction / auth
-  ArticleCollectionService            PostgreSQL / Iceberg / browser
-  CollectionQueryService              network / artifacts
-          │
-          ▼
-Domain
-  article / collection window / target / policies / errors
+활성 대상 조회 → 대상 잠금 및 수집 구간 계산 → Chromium 탐색
+    → 기사 추출 → 발행 시각 필터 → 중복 확인 및 Iceberg 저장
+    → PostgreSQL에 마지막 시도 시각 기록
 ```
 
 ```text
-src/crawling_mcp/
-├── domain/
-├── application/
-│   ├── article_collection_service.py
-│   ├── collection_query_service.py
-│   └── ports/
-│       ├── inbound/
-│       └── outbound/
-├── adapters/
-│   ├── inbound/
-│   │   └── cli.py
-│   └── outbound/
-│       ├── authentication/
-│       ├── crawling/
-│       ├── extraction/
-│       ├── network/
-│       └── persistence/
-└── bootstrap/
-    ├── composition.py
-    ├── config.py
-    └── logging.py
+src/article_crawler/
+├── main.py            # CLI 실행 진입점, JSON 출력과 종료 코드
+├── cli.py             # 명령 인수 검증과 서비스 호출
+├── pipeline.py        # 배치 수집과 대상별 처리 순서
+├── target_commands.py # 대상 등록, 설정 변경 및 조회
+├── config.py          # 환경변수 설정
+├── composition.py     # 브라우저, 저장소, 서비스 연결
+├── crawler/          # Chromium 탐색, URL 및 네트워크 검증
+├── extractors/       # 페이지 및 기사 추출
+├── repositories/     # PostgreSQL 및 Iceberg 접근
+├── models/           # 기사, 수집 대상 및 발행 시각 규칙
+├── protocols/        # 수집과 저장에 사용하는 인터페이스
+└── auth/             # 인증 프로필과 세션
 ```
 
-Domain은 Application, Adapter, Bootstrap을 참조하지 않고 Application은 Adapter와
-Bootstrap을 참조하지 않습니다. 이 규칙은 테스트에서 AST 기반으로 검사합니다.
+수집 순서는 `pipeline.py`에서 읽을 수 있습니다. 저장소와 추출기는 `composition.py`에서 연결하며,
+테스트에서는 같은 인터페이스에 메모리 저장소를 연결합니다. 모델은 이 계층들의 구현을 참조하지 않습니다.
 
 ## 요구 사항
 
@@ -92,7 +76,7 @@ cp .env.example .env
 `.env.example`에는 로컬 PostgreSQL 접속 주소와 기본 테이블 `crawl_target`이 설정돼 있습니다.
 CLI를 실행하기 전에 [PostgreSQL 접속 설정](#postgresql-접속-설정)을 확인하고,
 `.env`에 [Iceberg 기사 저장 설정](#기사-저장-설정)을 입력합니다.
-브라우저 같은 옵션은 [설정 모델](src/crawling_mcp/bootstrap/config.py)의
+브라우저 같은 옵션은 [설정 모델](src/article_crawler/config.py)의
 기본값을 사용합니다. 값을 바꿀 때만 해당 `ARTICLE_CRAWLING_` 변수를 `.env`에 추가합니다.
 기존 로컬·배포 설정을 사용 중이면 환경변수 이름의 접두사를 `ARTICLE_CRAWLING_`으로 변경합니다.
 
@@ -129,12 +113,12 @@ DB 데이터까지 제거하는 경우에만 `docker compose down -v`를 사용�
 
 ChatGPT 데스크톱의 Codex 또는 Codex CLI에서 이 저장소를 열면 [AGENTS.md](AGENTS.md)의 프로젝트 지침을 불러옵니다. 새 세션에서 `$article-crawling-verify`로 변경 검증을 시작할 수 있고, 릴리스는 `$release`로 명시적으로 호출합니다. Codex CLI에서는 `/skills`에서 `release`를 선택할 수도 있습니다.
 
-수집 구간과 대상 잠금은 [Application 작업 지침](src/crawling_mcp/application/AGENTS.md)에서,
-Chromium·네트워크 정책과 Iceberg·PostgreSQL은 [Outbound 작업 지침](src/crawling_mcp/adapters/outbound/AGENTS.md)에서 확인합니다.
+수집 구간과 대상 잠금은 [수집 작업 지침](src/article_crawler/AGENTS.md)에서,
+Chromium·네트워크 정책과 Iceberg·PostgreSQL은 [크롤러 작업 지침](src/article_crawler/crawler/AGENTS.md)에서 확인합니다.
 
 신뢰한 프로젝트에서 CLI의 `/hooks`를 열어 [PreToolUse 훅](.codex/hooks.json)의 변경된 정의를
 검토하고 신뢰하면 훅이 활성화됩니다. 훅은 일반적인 셸 명령에서 환경·인증 세션 파일의 직접
-참조, 비밀값을 포함할 수 있는 Compose 설정 출력, 수집 실행과 Alembic DB 변경을 차단합니다.
+참조, 비밀값을 포함할 수 있는 Compose 설정 출력과 수집 실행을 차단합니다.
 구성은 `docker compose config --quiet`로 확인하고 로컬 `test-site`는 단독으로 시작할 수 있습니다.
 훅은 `git`과 `python3`를 사용합니다. 파일 권한과 서비스 접근 제어는 실행 환경에서 관리합니다.
 
@@ -253,7 +237,7 @@ ARTICLE_CRAWLING_POSTGRES_TABLE=public.news_targets
 ```
 
 운영 DB의 스키마를 변경할 때는 배포 전에 해당 DB에 변경 SQL을 직접 적용합니다. 새 설치에
-반영하려면 초기 스키마 SQL과 Python의 [테이블 정의](src/crawling_mcp/adapters/outbound/persistence/postgres/schema.py)도 갱신합니다.
+반영하려면 초기 스키마 SQL과 Python의 [테이블 정의](src/article_crawler/repositories/postgres/schema.py)도 갱신합니다.
 
 ### 기존 수집 대상 테이블 전환
 
@@ -292,9 +276,9 @@ psql -X -h 127.0.0.1 -p 54329 -U crawler -d crawling -v ON_ERROR_STOP=1 \
 `article_discovery`가 남아 있다면 보관할 내용을 백업한 뒤 [정리 SQL](sql/postgres/drop_legacy_tables.sql)로
 해당 테이블을 삭제할 수 있습니다.
 
-`crawl_target`에 watermark, lag, overlap 컬럼이 없는 이전 DB는 과거 리비전이 포함된 커밋
-`465cbcf4dbda4164cfa8e73fad1a3654175e8ad1`에서 대상 DB를 지정해 `uv run alembic upgrade head`를
-한 번 실행한 뒤 전환합니다. 기존 PostgreSQL 기사 본문은 별도 데이터 이관을 통해 Iceberg에서 조회할 수 있습니다.
+`crawl_target`에 watermark, lag, overlap 컬럼이 없는 이전 DB는 전환 SQL을 실행하기 전에
+현재 스키마를 확인하고 해당 버전에 맞는 전환 SQL을 준비합니다.
+기존 PostgreSQL 기사 본문은 별도 데이터 이관을 통해 Iceberg에서 조회할 수 있습니다.
 
 ## Docker 전체 실행
 
@@ -374,18 +358,18 @@ EXAMPLE_PASSWORD=replace-me
 ## 새 사이트 Adapter 추가
 
 기사 추출 규칙이 사이트마다 다르면
-`adapters/outbound/extraction/articles/`에 `ArticleExtractor` 구현을 추가하고
-`bootstrap/composition.py`의 registry에 exact domain으로 등록합니다. 로그인 사이트라면
-`adapters/outbound/authentication/`에 `AuthenticationAdapter`도 추가합니다.
+`extractors/articles/`에 `ArticleExtractor` 구현을 추가하고
+`composition.py`의 registry에 exact domain으로 등록합니다. 로그인 사이트라면
+`auth/`에 `AuthenticationAdapter`도 추가합니다.
 
-Application use case나 CLI에 사이트별 selector를 넣지 않습니다.
+수집 파이프라인이나 CLI에 사이트별 selector를 넣지 않습니다.
 
 ## 테스트와 품질 검사
 
 ```bash
 uv run ruff check .
 uv run ruff format --check .
-uv run mypy src/crawling_mcp
+uv run mypy src/article_crawler
 uv run pytest
 ```
 

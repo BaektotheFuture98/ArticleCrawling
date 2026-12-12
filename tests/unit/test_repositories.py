@@ -6,10 +6,10 @@ from uuid import uuid4
 
 import pytest
 
-from crawling_mcp.adapters.outbound.persistence.file_repository import FileRepository
-from crawling_mcp.adapters.outbound.persistence.memory_repository import InMemoryRepository
-from crawling_mcp.domain.enums import ErrorCode
-from crawling_mcp.domain.models import CrawlFailure, CrawlResult, PageItem
+from article_crawler.models.enums import ErrorCode
+from article_crawler.models.models import CrawlFailure, CrawlResult, PageItem
+from article_crawler.repositories.file_repository import FileRepository
+from article_crawler.repositories.memory_repository import InMemoryRepository
 
 
 @pytest.mark.asyncio

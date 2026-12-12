@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
-from crawling_mcp.domain.monitoring import CollectionResult, CrawlTarget
+from article_crawler.models.monitoring import CollectionResult, CrawlTarget
 
 
 def target(**updates: object) -> CrawlTarget:

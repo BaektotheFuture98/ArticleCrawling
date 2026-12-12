@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import pytest
 
-from crawling_mcp.adapters.outbound.extraction.pages.generic import GenericExtractor
-from crawling_mcp.adapters.outbound.extraction.pages.registry import ExtractorRegistry
-from crawling_mcp.domain.errors import UnsupportedSiteError
-from crawling_mcp.domain.models import PageSnapshot
+from article_crawler.extractors.pages.generic import GenericExtractor
+from article_crawler.extractors.pages.registry import ExtractorRegistry
+from article_crawler.models.errors import UnsupportedSiteError
+from article_crawler.models.models import PageSnapshot
 
 
 @pytest.mark.asyncio

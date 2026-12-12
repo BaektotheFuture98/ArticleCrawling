@@ -3,11 +3,11 @@ from pathlib import Path
 import pytest
 from pyiceberg.catalog.sql import SqlCatalog
 
-from crawling_mcp.adapters.outbound.persistence.iceberg import (
+from article_crawler.config import IcebergSettings
+from article_crawler.repositories.iceberg import (
     _ARTICLE_SCHEMA,
     IcebergArticleRepository,
 )
-from crawling_mcp.bootstrap.config import IcebergSettings
 
 
 @pytest.fixture

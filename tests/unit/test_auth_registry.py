@@ -4,9 +4,9 @@ from typing import Any
 
 import pytest
 
-from crawling_mcp.adapters.outbound.authentication.no_auth import NoAuthAdapter
-from crawling_mcp.adapters.outbound.authentication.registry import AuthRegistry
-from crawling_mcp.domain.errors import UnsupportedSiteError
+from article_crawler.auth.no_auth import NoAuthAdapter
+from article_crawler.auth.registry import AuthRegistry
+from article_crawler.models.errors import UnsupportedSiteError
 
 
 def test_auth_registry_resolves_registered_adapter_and_public_fallback() -> None:

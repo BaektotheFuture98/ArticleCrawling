@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from crawling_mcp.domain.models import CrawlRequest, PageItem
+from article_crawler.models.models import CrawlRequest, PageItem
 
 
 def test_crawl_request_uses_conservative_defaults() -> None:

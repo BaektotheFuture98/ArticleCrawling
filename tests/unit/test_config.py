@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from crawling_mcp.bootstrap.config import Settings
+from article_crawler.config import Settings
 
 
 def test_postgres_settings_have_safe_defaults() -> None:

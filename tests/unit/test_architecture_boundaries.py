@@ -3,7 +3,7 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-_SOURCE = Path("src/crawling_mcp")
+_SOURCE = Path("src/article_crawler")
 
 
 def imports_under(root: Path) -> list[tuple[Path, str]]:
@@ -18,35 +18,23 @@ def imports_under(root: Path) -> list[tuple[Path, str]]:
     return found
 
 
-def test_domain_does_not_depend_on_application_adapters_or_bootstrap() -> None:
+def test_models_and_protocols_depend_only_on_models() -> None:
     violations = [
         (path, module)
-        for path, module in imports_under(_SOURCE / "domain")
-        if module.startswith(
-            (
-                "crawling_mcp.application",
-                "crawling_mcp.adapters",
-                "crawling_mcp.bootstrap",
-            )
-        )
+        for directory in ("models", "protocols")
+        for path, module in imports_under(_SOURCE / directory)
+        if module.startswith("article_crawler.")
+        and not module.startswith("article_crawler.models.")
     ]
     assert violations == []
 
 
-def test_application_does_not_depend_on_adapters_or_bootstrap() -> None:
+def test_pipeline_uses_interfaces_for_external_dependencies() -> None:
     violations = [
         (path, module)
-        for path, module in imports_under(_SOURCE / "application")
-        if module.startswith(("crawling_mcp.adapters", "crawling_mcp.bootstrap"))
+        for path, module in imports_under(_SOURCE)
+        if path == _SOURCE / "pipeline.py"
+        and module.startswith("article_crawler.")
+        and not module.startswith(("article_crawler.models.", "article_crawler.protocols."))
     ]
     assert violations == []
-
-
-def test_package_layout_has_explicit_hexagonal_boundaries() -> None:
-    assert (_SOURCE / "application/ports/inbound").is_dir()
-    assert (_SOURCE / "application/ports/outbound").is_dir()
-    assert (_SOURCE / "adapters/inbound").is_dir()
-    assert (_SOURCE / "adapters/outbound").is_dir()
-    assert (_SOURCE / "bootstrap/composition.py").is_file()
-    assert not (_SOURCE / "infrastructure").exists()
-    assert not (_SOURCE / "ports").exists()

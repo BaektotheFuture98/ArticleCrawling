@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import sqlalchemy as sa
 
-from crawling_mcp.adapters.outbound.persistence.postgres.schema import crawl_target, metadata
+from article_crawler.repositories.postgres.schema import crawl_target, metadata
 
 
 def test_schema_has_only_crawl_target() -> None:

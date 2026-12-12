@@ -6,24 +6,24 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from crawling_mcp.adapters.outbound.artifacts import FailureArtifactWriter
-from crawling_mcp.adapters.outbound.authentication.example_login import ExampleLoginAdapter
-from crawling_mcp.adapters.outbound.authentication.no_auth import NoAuthAdapter
-from crawling_mcp.adapters.outbound.authentication.registry import AuthRegistry
-from crawling_mcp.adapters.outbound.authentication.saved_session import (
+from article_crawler.auth.example_login import ExampleLoginAdapter
+from article_crawler.auth.no_auth import NoAuthAdapter
+from article_crawler.auth.registry import AuthRegistry
+from article_crawler.auth.saved_session import (
     AuthProfileStore,
     resolve_storage_path,
 )
-from crawling_mcp.adapters.outbound.browser import BrowserManager
-from crawling_mcp.adapters.outbound.crawling.browser_engine import BrowserCrawlerEngine
-from crawling_mcp.adapters.outbound.extraction.pages.example import ExampleExtractor
-from crawling_mcp.adapters.outbound.extraction.pages.generic import GenericExtractor
-from crawling_mcp.adapters.outbound.extraction.pages.registry import ExtractorRegistry
-from crawling_mcp.adapters.outbound.network.robots import RobotsTxtChecker
-from crawling_mcp.adapters.outbound.network.security import UrlSecurityValidator
-from crawling_mcp.application.auth_service import AuthService
-from crawling_mcp.domain.errors import AuthenticationFailedError
-from crawling_mcp.domain.models import (
+from article_crawler.auth.service import AuthService
+from article_crawler.crawler.artifacts import FailureArtifactWriter
+from article_crawler.crawler.browser import BrowserManager
+from article_crawler.crawler.browser_engine import BrowserCrawlerEngine
+from article_crawler.crawler.robots import RobotsTxtChecker
+from article_crawler.crawler.security import UrlSecurityValidator
+from article_crawler.extractors.pages.example import ExampleExtractor
+from article_crawler.extractors.pages.generic import GenericExtractor
+from article_crawler.extractors.pages.registry import ExtractorRegistry
+from article_crawler.models.errors import AuthenticationFailedError
+from article_crawler.models.models import (
     AuthProfile,
     CrawlContext,
     CrawlRequest,

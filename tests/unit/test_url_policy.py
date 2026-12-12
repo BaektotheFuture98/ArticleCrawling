@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from crawling_mcp.domain.errors import InvalidUrlError
-from crawling_mcp.domain.policies import LinkPolicy, normalize_url
+from article_crawler.models.errors import InvalidUrlError
+from article_crawler.models.policies import LinkPolicy, normalize_url
 
 
 @pytest.mark.parametrize(

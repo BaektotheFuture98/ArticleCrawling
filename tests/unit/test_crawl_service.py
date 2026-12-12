@@ -4,12 +4,11 @@ import asyncio
 
 import pytest
 
-from crawling_mcp.adapters.outbound.extraction.pages.generic import GenericExtractor
-from crawling_mcp.adapters.outbound.extraction.pages.registry import ExtractorRegistry
-from crawling_mcp.adapters.outbound.persistence.memory_repository import InMemoryRepository
-from crawling_mcp.application.crawl_service import CrawlService
-from crawling_mcp.domain.errors import CrawlLimitExceededError, NavigationError
-from crawling_mcp.domain.models import (
+from article_crawler.crawler.service import CrawlService
+from article_crawler.extractors.pages.generic import GenericExtractor
+from article_crawler.extractors.pages.registry import ExtractorRegistry
+from article_crawler.models.errors import CrawlLimitExceededError, NavigationError
+from article_crawler.models.models import (
     CrawlContext,
     CrawlExecution,
     CrawlLimits,
@@ -20,6 +19,7 @@ from crawling_mcp.domain.models import (
     ScrapePageRequest,
     ValidatedUrl,
 )
+from article_crawler.repositories.memory_repository import InMemoryRepository
 
 
 class RecordingValidator:

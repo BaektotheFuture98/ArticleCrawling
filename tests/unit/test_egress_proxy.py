@@ -4,8 +4,8 @@ import asyncio
 
 import pytest
 
-from crawling_mcp.adapters.outbound.network.egress_proxy import SafeEgressProxy
-from crawling_mcp.domain.models import ValidatedUrl
+from article_crawler.crawler.egress_proxy import SafeEgressProxy
+from article_crawler.models.models import ValidatedUrl
 
 
 class UnusedValidator:

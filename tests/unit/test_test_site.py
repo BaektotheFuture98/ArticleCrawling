@@ -3,7 +3,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from crawling_mcp.test_site import create_test_site
+from article_crawler.test_site import create_test_site
 
 
 @pytest.mark.asyncio

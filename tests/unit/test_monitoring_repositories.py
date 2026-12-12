@@ -4,9 +4,9 @@ from datetime import UTC, datetime
 
 import pytest
 
-from crawling_mcp.adapters.outbound.persistence.monitoring_memory import InMemoryMonitoringStore
-from crawling_mcp.domain.articles import ArticleCandidate
-from crawling_mcp.domain.monitoring import CrawlTargetCreate
+from article_crawler.models.articles import ArticleCandidate
+from article_crawler.models.monitoring import CrawlTargetCreate
+from article_crawler.repositories.monitoring_memory import InMemoryMonitoringStore
 
 
 @pytest.mark.asyncio

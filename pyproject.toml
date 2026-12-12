@@ -23,8 +23,8 @@ dependencies = [
 ]
 
 [project.scripts]
-crawlctl = "crawling_mcp.adapters.inbound.cli:main"
-article-crawling-test-site = "crawling_mcp.test_site:main"
+crawlctl = "article_crawler.main:main"
+article-crawling-test-site = "article_crawler.test_site:main"
 
 [dependency-groups]
 dev = [
@@ -41,7 +41,7 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/crawling_mcp"]
+packages = ["src/article_crawler"]
 
 [tool.pytest.ini_options]
 addopts = "-ra -m 'not integration'"
@@ -61,7 +61,7 @@ select = ["E", "F", "I", "UP", "B", "ASYNC", "SIM", "RUF"]
 [tool.mypy]
 python_version = "3.12"
 strict = true
-packages = ["crawling_mcp"]
+packages = ["article_crawler"]
 
 [[tool.mypy.overrides]]
 module = ["pyarrow", "pyarrow.*"]

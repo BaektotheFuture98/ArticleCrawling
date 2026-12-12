@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import pytest
 
-from crawling_mcp.adapters.outbound.persistence.memory_repository import InMemoryRepository
-from crawling_mcp.adapters.outbound.persistence.monitoring_memory import InMemoryMonitoringStore
-from crawling_mcp.adapters.outbound.persistence.postgres import PostgresMonitoringStore
-from crawling_mcp.bootstrap import build_collection_container, build_container
-from crawling_mcp.bootstrap.config import IcebergSettings, Settings
+from article_crawler.composition import build_collection_container, build_container
+from article_crawler.config import IcebergSettings, Settings
+from article_crawler.repositories.memory_repository import InMemoryRepository
+from article_crawler.repositories.monitoring_memory import InMemoryMonitoringStore
+from article_crawler.repositories.postgres import PostgresMonitoringStore
 
 
 def test_memory_container_wires_monitoring_services_without_changing_crawl_repository() -> None:

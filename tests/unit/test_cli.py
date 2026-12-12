@@ -7,11 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from crawling_mcp.adapters.inbound import cli
-from crawling_mcp.bootstrap import build_container
-from crawling_mcp.bootstrap.config import Settings
-from crawling_mcp.domain.errors import InvalidUrlError
-from crawling_mcp.domain.monitoring import CollectionBatchResult, CollectionFailure, CrawlTarget
+from article_crawler import cli, main
+from article_crawler.composition import build_container
+from article_crawler.config import Settings
+from article_crawler.models.errors import InvalidUrlError
+from article_crawler.models.monitoring import CollectionBatchResult, CollectionFailure, CrawlTarget
 
 
 def test_run_all_prints_batch_json_before_exiting_on_target_failure(
@@ -26,11 +26,11 @@ def test_run_all_prints_batch_json_before_exiting_on_target_failure(
         )
 
     monkeypatch.setattr(sys, "argv", ["crawlctl", "run-all"])
-    monkeypatch.setattr(cli, "Settings", lambda: Settings(_env_file=None))
-    monkeypatch.setattr(cli, "execute", execute_batch)
+    monkeypatch.setattr(main, "Settings", lambda: Settings(_env_file=None))
+    monkeypatch.setattr(main, "execute", execute_batch)
 
     with pytest.raises(SystemExit) as error:
-        cli.main()
+        main.main()
 
     assert error.value.code == 1
     assert json.loads(capsys.readouterr().out) == {

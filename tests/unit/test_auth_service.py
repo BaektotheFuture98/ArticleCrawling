@@ -8,14 +8,14 @@ from typing import Any
 
 import pytest
 
-from crawling_mcp.adapters.outbound.authentication.registry import AuthRegistry
-from crawling_mcp.adapters.outbound.authentication.saved_session import (
+from article_crawler.auth.registry import AuthRegistry
+from article_crawler.auth.saved_session import (
     AuthProfileStore,
     resolve_storage_path,
 )
-from crawling_mcp.application.auth_service import AuthService
-from crawling_mcp.domain.errors import AuthenticationFailedError, AuthenticationRequiredError
-from crawling_mcp.domain.models import AuthProfile, Credentials
+from article_crawler.auth.service import AuthService
+from article_crawler.models.errors import AuthenticationFailedError, AuthenticationRequiredError
+from article_crawler.models.models import AuthProfile, Credentials
 
 
 class FakeContext:

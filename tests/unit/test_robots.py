@@ -4,9 +4,9 @@ from typing import Any
 
 import pytest
 
-from crawling_mcp.adapters.outbound.network.robots import RobotsTxtChecker
-from crawling_mcp.domain.errors import NavigationError
-from crawling_mcp.domain.models import ValidatedUrl
+from article_crawler.crawler.robots import RobotsTxtChecker
+from article_crawler.models.errors import NavigationError
+from article_crawler.models.models import ValidatedUrl
 
 
 class AllowValidator:
@@ -43,9 +43,7 @@ class FakeClient:
 async def test_robots_checker_fails_closed_on_server_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        "crawling_mcp.adapters.outbound.network.robots.httpx.AsyncClient", FakeClient
-    )
+    monkeypatch.setattr("article_crawler.crawler.robots.httpx.AsyncClient", FakeClient)
     checker = RobotsTxtChecker(validator=AllowValidator())
 
     with pytest.raises(NavigationError) as caught:

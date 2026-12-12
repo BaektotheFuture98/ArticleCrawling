@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import inspect
 
-from crawling_mcp.adapters.outbound.persistence.postgres import target_repository
+from article_crawler.repositories.postgres import target_repository
 
 
 def test_database_owned_ids_are_never_supplied_by_repository_inserts() -> None:

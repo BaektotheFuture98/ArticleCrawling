@@ -5,13 +5,13 @@ from uuid import uuid4
 
 import pytest
 
-from crawling_mcp.adapters.outbound.persistence.monitoring_memory import InMemoryMonitoringStore
-from crawling_mcp.application.collection_query_service import CollectionQueryService
-from crawling_mcp.domain.articles import ArticleCandidate
-from crawling_mcp.domain.monitoring import (
+from article_crawler.models.articles import ArticleCandidate
+from article_crawler.models.monitoring import (
     CollectionResult,
     ConfigureTargetRequest,
 )
+from article_crawler.repositories.monitoring_memory import InMemoryMonitoringStore
+from article_crawler.target_commands import CollectionQueryService
 
 
 class Runner:

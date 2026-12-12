@@ -8,13 +8,13 @@ from urllib.parse import urlsplit
 import httpx
 import pytest
 
-from crawling_mcp.adapters.outbound.browser import BrowserManager
-from crawling_mcp.adapters.outbound.crawling.browser_engine import BrowserCrawlerEngine
-from crawling_mcp.adapters.outbound.extraction.pages.generic import GenericExtractor
-from crawling_mcp.adapters.outbound.extraction.pages.registry import ExtractorRegistry
-from crawling_mcp.adapters.outbound.network.egress_proxy import SafeEgressProxy
-from crawling_mcp.domain.errors import BlockedUrlError
-from crawling_mcp.domain.models import CrawlContext, ScrapePageRequest, ValidatedUrl
+from article_crawler.crawler.browser import BrowserManager
+from article_crawler.crawler.browser_engine import BrowserCrawlerEngine
+from article_crawler.crawler.egress_proxy import SafeEgressProxy
+from article_crawler.extractors.pages.generic import GenericExtractor
+from article_crawler.extractors.pages.registry import ExtractorRegistry
+from article_crawler.models.errors import BlockedUrlError
+from article_crawler.models.models import CrawlContext, ScrapePageRequest, ValidatedUrl
 
 
 class SelectiveValidator:

@@ -6,8 +6,8 @@ from uuid import uuid4
 
 import pytest
 
-from crawling_mcp.adapters.outbound.artifacts import FailureArtifactWriter
-from crawling_mcp.domain.errors import AuthenticationFailedError
+from article_crawler.crawler.artifacts import FailureArtifactWriter
+from article_crawler.models.errors import AuthenticationFailedError
 
 
 class FakePage:

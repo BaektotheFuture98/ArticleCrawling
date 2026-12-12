@@ -5,16 +5,16 @@ from collections.abc import AsyncIterator
 import pytest
 import pytest_asyncio
 
-from crawling_mcp.adapters.outbound.browser import BrowserManager
-from crawling_mcp.adapters.outbound.crawling.browser_engine import BrowserCrawlerEngine
-from crawling_mcp.adapters.outbound.crawling.router import PageRouter
-from crawling_mcp.adapters.outbound.extraction.pages.example import ExampleExtractor
-from crawling_mcp.adapters.outbound.extraction.pages.generic import GenericExtractor
-from crawling_mcp.adapters.outbound.extraction.pages.registry import ExtractorRegistry
-from crawling_mcp.adapters.outbound.network.security import UrlSecurityValidator
-from crawling_mcp.bootstrap import build_container
-from crawling_mcp.bootstrap.config import Settings
-from crawling_mcp.domain.models import (
+from article_crawler.composition import build_container
+from article_crawler.config import Settings
+from article_crawler.crawler.browser import BrowserManager
+from article_crawler.crawler.browser_engine import BrowserCrawlerEngine
+from article_crawler.crawler.router import PageRouter
+from article_crawler.crawler.security import UrlSecurityValidator
+from article_crawler.extractors.pages.example import ExampleExtractor
+from article_crawler.extractors.pages.generic import GenericExtractor
+from article_crawler.extractors.pages.registry import ExtractorRegistry
+from article_crawler.models.models import (
     CrawlContext,
     CrawlExecution,
     CrawlRequest,
