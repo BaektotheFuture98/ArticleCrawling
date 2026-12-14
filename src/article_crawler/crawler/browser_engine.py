@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import suppress
 from urllib.parse import urljoin
 
 import structlog
 from playwright.async_api import BrowserContext, Page
-from playwright.async_api import TimeoutError as PlaywrightTimeout
 
 from article_crawler.crawler.router import PageRouter
 from article_crawler.extractors.articles import StructuredArticleExtractor
@@ -26,8 +24,6 @@ from article_crawler.protocols.browser import BrowserManagerPort
 from article_crawler.protocols.crawler import UrlValidator
 from article_crawler.protocols.extractor import ExtractorResolver
 from article_crawler.protocols.robots import RobotsPolicy
-
-_ARTICLE_BODY_SELECTOR = 'article p, [itemprop="articleBody"] p, .article-body p'
 
 
 class BrowserCrawlerEngine:
@@ -127,22 +123,16 @@ class BrowserCrawlerEngine:
                 else {}
             ),
         )
-        if self._articles.needs_rendered_body(snapshot):
-            wait_ms = min(5000, int((deadline - loop.time()) * 1000))
-            if wait_ms > 0:
-                with suppress(PlaywrightTimeout):
-                    await page.wait_for_function(
-                        "selector => Array.from(document.querySelectorAll(selector))"
-                        ".some(element => element.textContent.trim().length > 0)",
-                        arg=_ARTICLE_BODY_SELECTOR,
-                        timeout=wait_ms,
-                    )
+        render_deadline = min(deadline, loop.time() + 5)
+        while self._articles.needs_rendered_body(snapshot):
+            remaining = render_deadline - loop.time()
+            if remaining <= 0:
+                raise NavigationError(url=snapshot.url, reason="article_body_unavailable")
+            await asyncio.sleep(min(0.25, remaining))
             if page.url != snapshot.url:
                 await self._validator.validate(page.url)
                 snapshot.url = page.url
             snapshot.html = await self._bounded_html(page)
-            if not await self._articles.extract_articles(snapshot):
-                raise NavigationError(url=snapshot.url, reason="article_body_unavailable")
         links = await page.locator("a[href]").evaluate_all(
             "(els, limit) => els.slice(0, limit).map(el => el.href).filter(Boolean)",
             self._max_links_per_page,
@@ -254,6 +244,8 @@ class BrowserCrawlerEngine:
                     result.visited_pages += 1
                     result.succeeded_pages += 1
                 for link in self._router.links(snapshot, domain=context.domain):
+                    if len(seen) >= request.max_pages or depth >= request.max_depth:
+                        break
                     try:
                         normalized = normalize_url(
                             urljoin(snapshot.url, link),

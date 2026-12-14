@@ -22,6 +22,16 @@ async def test_site_url() -> AsyncIterator[str]:
     port = _free_port()
     app = create_test_site(username="test-user", password="test-password")
 
+    @app.get("/front", response_class=HTMLResponse)
+    async def front() -> str:
+        menus = "".join(f'<a href="/menu/{i}">Menu</a>' for i in range(100))
+        stories = "".join(f'<a href="/article/{i}">Story {i}</a>' for i in range(25))
+        return f"<nav>{menus}</nav><main>{stories}</main>"
+
+    @app.get("/article/{number}", response_class=HTMLResponse)
+    async def story(number: int) -> str:
+        return f"<article><h1>Headline {number}</h1><p>Story {number}.</p></article>"
+
     @app.get("/test-site/dynamic-news", response_class=HTMLResponse)
     async def news_listing() -> str:
         return (
@@ -31,11 +41,12 @@ async def test_site_url() -> AsyncIterator[str]:
         )
 
     @app.get("/test-site/dynamic-news/story", response_class=HTMLResponse)
-    async def news_story(render_body: bool = True) -> str:
+    async def news_story(render_body: bool = True, semantic: bool = False) -> str:
         html = """
         <html><head>
         <meta property="og:type" content="article">
         <meta property="og:title" content="Local news story">
+        <link rel="canonical" href="https://[">
         </head><body><main>
         <h1>Local news story</h1>
         <p>Navigation and related headlines are already available in the initial response.</p>
@@ -48,6 +59,12 @@ async def test_site_url() -> AsyncIterator[str]:
         }, 350);
         </script></body></html>
         """
+        if semantic:
+            html = (
+                html.replace("<article>", '<div itemprop="articleBody">')
+                .replace("</article>", "</div>")
+                .replace("article p", "[itemprop=articleBody] p")
+            )
         return html if render_body else html.split("<script>", 1)[0] + "</body></html>"
 
     config = uvicorn.Config(

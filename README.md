@@ -154,10 +154,10 @@ uv run crawlctl update 42 --no-enabled
 uv run crawlctl update 42 --enabled
 uv run crawlctl run 42
 uv run crawlctl status --target-id 42
-uv run crawlctl article ARTICLE_UUID
+uv run crawlctl article 'https://example.com/news/view?idxno=42'
 ```
 
-`42`에는 `add` 또는 `targets`가 반환한 정수 ID를, `ARTICLE_UUID`에는 Iceberg의 기사 ID를 넣습니다.
+`42`에는 `add` 또는 `targets`가 반환한 정수 ID를 넣습니다. `article`에는 기사의 canonical URL을 전달합니다.
 `status`는 활성화 여부와 마지막 수집 시도 시각을 포함한 대상 정보를 반환합니다.
 전체 본문은 `article`에서 조회합니다.
 명령 결과는 stdout의 JSON으로, 실행 로그는 stderr로 출력합니다.
@@ -166,16 +166,41 @@ uv run crawlctl article ARTICLE_UUID
 다른 실행이 잠갔거나 그사이 비활성화된 대상은 건너뜁니다. JSON 결과의 `completed`, `failed`,
 `skipped_target_ids`에 처리 결과가 들어갑니다. 대상이 실패해도 나머지를 처리한 뒤 종료 코드 1을 반환합니다.
 
+### 누락 구간 재확인
+
+```bash
+uv run crawlctl run 42 --since 2026-08-10T00:00:00Z --until 2026-08-10T01:00:00Z
+```
+
+두 옵션은 반드시 시간대가 포함된 ISO 8601 값으로 함께 전달합니다. 시작 시각은 포함하고
+종료 시각은 제외합니다. 대상 잠금을 획득한 뒤 현재 목록에서 해당 구간에 발행된 기사만
+다시 확인합니다. 이미 목록에서 사라진 기사는 찾지 못할 수 있습니다. 이 명령은 정기 실행의
+`last_crawled_at`과 기존 기사 본문을 유지합니다. 저장된 오추출 본문을 교정할 때는 원본과
+수집 시각을 확인하고 별도 테이블에 검증한 뒤 전환합니다.
+
 ## 동작 과정
 
 1. 수집 명령이 `FOR UPDATE SKIP LOCKED`로 실행할 대상 한 건을 잠급니다. 그 시도가 끝나거나 연결이 끊기면 잠금이 해제됩니다.
 2. 직전 시도 시각과 현재 시각으로 이번 `CollectionWindow`를 계산합니다.
-3. Playwright Chromium으로 목록과 기사를 엽니다. 기사 본문이 비어 있으면 같은 탭에서 요청 제한 시간
+3. Playwright Chromium으로 목록과 기사를 엽니다. 같은 사이트에서 기사 상세 URL 패턴을
+   일반 링크와 메뉴보다 먼저 탐색하고 같은 우선순위 안에서는 페이지 순서를 유지합니다.
+   기본 한도는 시작 페이지를 포함한 20페이지입니다. 기사 본문이 비어 있으면 같은 탭에서 요청 제한 시간
    안에 최대 5초 동안 본문 텍스트를 기다립니다. 그 뒤에도 비어 있으면 페이지 실패로 기록합니다.
-4. `ArticleExtractor`가 JSON-LD, OpenGraph, semantic article에서 후보를 추출합니다.
-5. `published_at`이 윈도우 밖이거나 timezone이 없으면 건너뜁니다.
-6. canonical URL로 잠금을 잡고 Iceberg에 처음 보는 기사를 저장합니다.
+4. 렌더링 확인과 추출에 같은 본문 판별 규칙을 사용합니다. JSON-LD와 본문 전용 영역,
+   매체별 영역을 확인하고 후보가 부적합하면 보조 선택자와 `article`을 확인합니다.
+   메뉴·광고 등을 제거하고 문단 수, 길이, 링크 비율을 평가합니다. 단신도 수집합니다.
+5. 발행 시각이 없거나 시간대를 알 수 없거나 수집 구간 밖이면 건너뜁니다.
+   기사에서 언론사명을 찾지 못하면 수집 대상의 `publisher`를 사용합니다. 양쪽 모두 없으면
+   해당 기사를 저장하지 않고 대상 실행을 추출 실패로 기록합니다.
+6. 대상별로 최대 20건씩 묶어 canonical URL 순서로 잠금을 획득합니다. 기존 키를 한 번에
+   조회하고 신규 기사만 Iceberg에 저장합니다. 일부 페이지가 실패해도 확보한 후보는 적재를 시도합니다.
 7. 시도가 끝나면 `last_crawled_at`을 기록합니다. 실패한 대상이 활성 상태이면 다음 CronJob 실행에서 다시 시도합니다.
+
+완료·실패 로그의 `quality`에는 후보 수(`candidates`), 후보가 없는 페이지 수
+(`pages_without_candidate`), 후보에서 누락된 선택 필드 수(`missing_필드명`),
+구간 내 언론사명 누락 수(`missing_publisher`), 서로 다른 URL 사이의 동일 본문 재관측 수
+(`repeated_body`)가 기록됩니다. 발생하지 않은 항목은 생략합니다. 목록 페이지도 후보가 없는
+페이지 수에 포함됩니다. 같은 본문은 집계만 하고 URL이 다르면 각각 보존합니다.
 
 ## 기사 저장 설정
 
@@ -193,11 +218,57 @@ Iceberg REST 카탈로그는 테이블 메타데이터를 관리하고, Garage�
 
 기존 테이블은 카탈로그에 등록된 위치를 사용합니다. `TABLE_LOCATION`을 지정하면 첫 기사
 저장 시 지정 경로에 테이블을 만들 수 있습니다. 카탈로그 namespace와 Garage 버킷은
-미리 생성합니다. 기존 테이블의 위치와 설정이 다르면 저장을 중단합니다. 테이블은
-문자열 `id`, `canonical_url`, `title`, `content`, `reporter`, `publisher`와 UTC 타임스탬프
-`published_at`을 저장합니다.
+미리 생성합니다. 기존 테이블의 위치와 설정이 다르면 저장을 중단합니다. 테이블과 `article` JSON은 다음 필드를 사용합니다.
+
+| 컬럼 | Iceberg 타입 | 필수 | 의미 |
+| --- | --- | --- | --- |
+| `canonical_url` | string | 예 | 대표 URL과 논리적 식별 키 |
+| `ar_title` | string | 예 | 기사 제목 |
+| `ar_content` | string | 예 | 기사 본문 |
+| `reporter` | list<string> | 아니요 | 작성자가 한 명이어도 배열 |
+| `publisher` | string | 예 | 언론사명 |
+| `published_at` | timestamptz | 아니요 | 최초 발행 시각 |
+| `category` | string | 아니요 | 대분류 |
+| `subcategory` | string | 아니요 | 소분류 |
+| `collected_at` | timestamptz | 예 | 기사 후보를 추출한 시각 |
+| `ingested_at` | timestamptz | 예 | 신규 행을 쓰기 직전에 생성한 시각 |
+
+시각은 UTC로 저장하며 선택값을 얻지 못하면 NULL을 사용합니다. HTML의 `rel="canonical"`을
+최종 페이지 URL 기준으로 해석하고, 없거나 유효하지 않으면 리디렉션 이후 URL을 사용합니다.
+기존 추적 키와 프래그먼트를 제거하고 기사 번호 등 식별용 쿼리와 같은 키의 값 순서는 유지합니다.
+
+**기존 테이블 전환** — UUID와 문자열 기자명을 사용한 이전 스키마는 자동 변환하지 않습니다.
+배포 전에 새 테이블과 별도 저장 경로를 준비하거나 기존 데이터를 변환하고 검증한 뒤 전환합니다.
+기존 행에 없는 수집 시각이나 언론사명은 확인 가능한 원본에서 확보해야 합니다.
+스키마가 다르면 조회와 적재를 중단합니다. 모든 수집 인스턴스가 같은 PostgreSQL에서
+대표 URL별 트랜잭션 잠금을 사용해야 합니다. 다른 쓰기 경로에는 Iceberg가 유일성을 보장하지 않습니다.
 
 Iceberg에 저장한 뒤 대상 상태 갱신에 실패하면, 재처리 시 canonical URL을 기준으로 기존 기사 행을 재사용합니다.
+
+### 기존 기사 교정 및 이관
+
+[stage_articles](src/article_crawler/repositories/article_migration.py)는 운영 수집과 분리한
+일회성 이관 함수입니다. 수집 작업을 중지하고 원본 스냅샷을 보존한 뒤 쓰기 대상이
+새 테이블인지 확인합니다. 아래 예시는 이관용 PyIceberg 카탈로그 객체를 사용합니다.
+
+```python
+from article_crawler.repositories.article_migration import stage_articles
+
+changes = {
+    "https://example.com/article/42": {
+        "collected_at": "2026-08-10T00:45:00Z",
+        "ar_content": "검토가 끝난 예시 본문입니다.",
+    }
+}
+count = stage_articles(catalog, "news.legacy", "news.reviewed", changes)
+```
+
+전체 원본을 읽어 이전 제목·본문·기자명 형식을 변환하고, 검토된 수정값을 URL별로 적용합니다.
+원래 수집 시각이 없는 모든 행에는 근거가 있는 `collected_at`을 제공해야 합니다.
+새 적재 시각은 이관 과정에서 생성합니다. 기존 목적지, 중복 키, 누락된 필수값,
+원본에 없는 수정 키가 있으면 새 테이블을 게시하지 않습니다. 원본은 변경하지 않습니다.
+카탈로그가 정한 새 위치와 건수, 대표 URL, 원문을 확인한 뒤 테이블 설정과 위치를 함께
+전환하고 수집을 재개합니다. 전환 이전까지 자동으로 새 테이블을 사용하지 않습니다.
 
 ## PostgreSQL 접속 설정
 
@@ -221,7 +292,6 @@ DSN의 `/crawling`은 데이터베이스 이름입니다. `ARTICLE_CRAWLING_POST
 
 PostgreSQL은 수집 대상 테이블 하나에 `id`, `url`, `publisher`, `enabled`, `last_crawled_at`을 저장합니다.
 수집 대상 ID는 PostgreSQL의 `BIGINT GENERATED ALWAYS AS IDENTITY`가 발급합니다.
-Iceberg 기사 ID는 canonical URL에서 파생한 UUIDv5입니다.
 
 새 DB에는 [초기 스키마 SQL](sql/postgres/schema.sql)을 한 번 적용합니다. 지정한 테이블은
 수집 명령을 실행하기 전에 준비합니다.

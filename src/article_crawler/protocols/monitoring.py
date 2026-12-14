@@ -5,7 +5,6 @@ from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from types import TracebackType
 from typing import Protocol
-from uuid import UUID
 
 from article_crawler.models.articles import (
     Article,
@@ -53,7 +52,11 @@ class TargetClaim(Protocol):
 
 
 class ArticleRepository(Protocol):
-    async def get_by_id(self, article_id: UUID) -> Article | None: ...
+    async def get_by_url(self, canonical_url: str) -> Article | None: ...
+
+    async def insert_new(self, candidates: list[ArticleCandidate]) -> int:
+        """Insert only previously unseen URLs under caller-held URL locks."""
+        ...
 
     async def insert_or_get(self, candidate: ArticleCandidate) -> ArticleInsertResult: ...
 

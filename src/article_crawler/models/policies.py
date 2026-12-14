@@ -3,11 +3,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from fnmatch import fnmatch
 from ipaddress import IPv6Address
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import unquote_to_bytes, urlencode, urlsplit, urlunsplit
 
 from article_crawler.models.errors import InvalidUrlError
 
-_TRACKING_KEYS = {"fbclid", "gclid", "dclid", "msclkid"}
+_TRACKING_KEYS = {b"fbclid", b"gclid", b"dclid", b"msclkid"}
 
 
 def normalize_url(url: str, *, remove_tracking: bool = True) -> str:
@@ -38,14 +38,22 @@ def normalize_url(url: str, *, remove_tracking: bool = True) -> str:
         formatted_hostname = f"[{hostname}]"
     default_port = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
     netloc = formatted_hostname if port is None or default_port else f"{formatted_hostname}:{port}"
-    query_items = parse_qsl(parts.query, keep_blank_values=True)
+
+    def decode(raw: str) -> bytes:
+        return unquote_to_bytes(raw.replace("+", " "))
+
+    query_items = []
+    for part in parts.query.split("&"):
+        if part:
+            key, _, value = part.partition("=")
+            query_items.append((decode(key), decode(value)))
     if remove_tracking:
         query_items = [
             (key, value)
             for key, value in query_items
-            if not key.lower().startswith("utm_") and key.lower() not in _TRACKING_KEYS
+            if not key.lower().startswith(b"utm_") and key.lower() not in _TRACKING_KEYS
         ]
-    query = urlencode(sorted(query_items), doseq=True)
+    query = urlencode(sorted(query_items, key=lambda pair: pair[0]), doseq=True)
     path = parts.path or "/"
     return urlunsplit((scheme, netloc, path, query, ""))
 

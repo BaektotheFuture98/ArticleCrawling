@@ -80,9 +80,10 @@ class MutableClock:
 
 def candidate(url: str, published_at: datetime | None, content: str = "본문") -> ArticleCandidate:
     return ArticleCandidate(
-        url=url,
-        title="기사",
-        content=content,
+        publisher="예시신문",
+        canonical_url=url,
+        ar_title="기사",
+        ar_content=content,
         published_at=published_at,
     )
 
@@ -125,7 +126,7 @@ async def test_collects_only_in_window_and_records_attempt() -> None:
     assert result is not None
     assert result.discovered_articles == result.inserted_articles == 1
     assert result.duplicate_articles == 0
-    assert [item.url for item in store._articles.values()] == ["https://example.com/new"]
+    assert [item.canonical_url for item in store._articles.values()] == ["https://example.com/new"]
     async with store() as uow:
         stored = await uow.targets.get(target.id)
     assert stored is not None
@@ -149,13 +150,13 @@ async def test_overlap_reobservation_is_duplicate_and_does_not_update_article() 
     )
     first = await service(store, FakeRunner(), clock, [first_candidate]).run_target(target.id)
     clock.value += timedelta(minutes=1)
-    edited = first_candidate.model_copy(update={"content": "수정 본문"})
+    edited = first_candidate.model_copy(update={"ar_content": "수정 본문"})
     second = await service(store, FakeRunner(), clock, [edited]).run_target(target.id)
 
     assert first is not None and first.inserted_articles == 1
     assert second is not None and second.duplicate_articles == 1
     assert len(store._articles) == 1
-    assert next(iter(store._articles.values())).content == "원문"
+    assert next(iter(store._articles.values())).ar_content == "원문"
 
 
 @pytest.mark.asyncio
@@ -246,3 +247,56 @@ async def test_cancelled_crawl_releases_target_without_finishing_attempt() -> No
         stored = await uow.targets.get(target.id)
     assert stored is not None and stored.last_crawled_at is None
     assert await service(store, FakeRunner(), clock, []).run_target(target.id) is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("publisher", ["등록신문", None])
+async def test_resolve_required_publisher_before_insert(publisher: str | None) -> None:
+    store = InMemoryMonitoringStore()
+    clock = MutableClock(datetime(2026, 8, 17, 3, tzinfo=UTC))
+    async with store() as uow:
+        target = await uow.targets.create(
+            CrawlTargetCreate(url="https://example.com/feed", publisher=publisher)
+        )
+    item = candidate("https://example.com/story", clock.value - timedelta(minutes=1)).model_copy(
+        update={"publisher": None}
+    )
+    runner = service(store, FakeRunner(), clock, [item])
+    if publisher is None:
+        with pytest.raises(IncompleteCollectionError):
+            await runner.run_target(target.id)
+        assert not store._articles
+    else:
+        await runner.run_target(target.id)
+        assert store._articles[item.canonical_url].publisher == publisher
+
+
+@pytest.mark.asyncio
+async def test_replay_locks_sorted_batches_and_preserves_cursor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from article_crawler.models.collection import CollectionWindow
+
+    store = InMemoryMonitoringStore()
+    now = datetime(2026, 8, 10, 12, tzinfo=UTC)
+    start = now - timedelta(days=1)
+    window = CollectionWindow(start=start, end=start + timedelta(hours=1))
+    async with store() as uow:
+        target = await uow.targets.create(CrawlTargetCreate(url="https://example.org/feed"))
+        await uow.targets.save(target.model_copy(update={"last_crawled_at": now}))
+    items = [candidate(f"https://example.org/article/{i}", start) for i in reversed(range(23))]
+    items.extend([items[0], candidate("https://example.org/out", window.end)])
+    locks: list[str] = []
+
+    async def record(url: str) -> None:
+        locks.append(url)
+
+    monkeypatch.setattr(store, "lock_article", record)
+    svc = service(store, FakeRunner(), MutableClock(now + timedelta(minutes=10)), items)
+    result = await svc.replay(target.id, window)
+    assert result.inserted_articles == 23 and len(locks) == 23
+    assert locks[:20] == sorted(locks[:20]) and locks[20:] == sorted(locks[20:])
+    assert (await svc.replay(target.id, window)).duplicate_articles == 23
+    async with store() as uow:
+        state = await uow.targets.get(target.id)
+        assert state and state.last_crawled_at == now

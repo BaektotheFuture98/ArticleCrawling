@@ -49,13 +49,14 @@ async def test_article_detail_reads_content_from_article_repository() -> None:
     async with store() as uow:
         insertion = await uow.articles.insert_or_get(
             ArticleCandidate(
-                url="https://example.com/a",
-                title="A",
-                content="large body",
+                publisher="예시신문",
+                canonical_url="https://example.com/a",
+                ar_title="A",
+                ar_content="large body",
                 published_at=now,
             )
         )
 
-    detail = await service.get_article(insertion.article.id)
+    detail = await service.get_article(insertion.article.canonical_url)
 
-    assert detail is not None and detail.content == "large body"
+    assert detail is not None and detail.ar_content == "large body"

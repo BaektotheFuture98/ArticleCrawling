@@ -33,11 +33,13 @@ class GenericExtractor:
         canonical_tag = soup.find(
             "link", attrs={"rel": lambda value: value and "canonical" in value}
         )
-        canonical = (
-            urljoin(snapshot.url, str(canonical_tag.get("href")))
-            if isinstance(canonical_tag, Tag) and canonical_tag.get("href")
-            else None
-        )
+        canonical = None
+        if isinstance(canonical_tag, Tag) and canonical_tag.get("href"):
+            try:
+                canonical = urljoin(snapshot.url, str(canonical_tag.get("href")))
+            except ValueError:
+                # Malformed optional metadata must not prevent article URL fallback.
+                canonical = snapshot.url
         language = str(soup.html.get("lang")) if soup.html and soup.html.get("lang") else None
         content = " ".join(soup.get_text(" ", strip=True).split())
         if title and content.startswith(title):

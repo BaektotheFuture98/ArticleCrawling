@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Protocol
 from urllib.parse import urlsplit
 
@@ -15,6 +16,25 @@ class PageNavigationAdapter(Protocol):
     def links(self, snapshot: PageSnapshot) -> list[str]: ...
 
 
+_DETAIL = re.compile(
+    r"/(?:article(?:view)?|newsview|readnews|view|read|article_detail)(?:[./?]|$)"
+    r"|/(?:articles|story)/[^/?#]+|[?&](?:idxno|newsid|aid|articleid)="
+    r"|/20\d{2}/\d{2}/\d{2}/|/news/(?:[\w-]+/)?\d{5,}|/\d{8,}",
+    re.I,
+)
+_LIST = re.compile(
+    r"/(?:[\w-]*list|categor(?:y|ies)|section|search|series|login|register|event|ad)(?:[./?]|$)",
+    re.I,
+)
+_ACCOUNT = re.compile(r"/(?:login|signin|signup|register|oauth2?|auth)(?:[./?]|$)", re.I)
+
+
+def link_priority(url: str) -> int:
+    if _LIST.search(url):
+        return 2
+    return 0 if _DETAIL.search(url) else 1
+
+
 class GenericNavigationAdapter:
     """Conservative public-site navigation heuristics."""
 
@@ -23,16 +43,22 @@ class GenericNavigationAdapter:
         if snapshot.page_type is not PageType.DETAIL:
             return snapshot.page_type
         path = urlsplit(snapshot.url).path.rstrip("/")
+        if link_priority(snapshot.url) == 0:
+            return PageType.DETAIL
         if path in {"", "/"}:
             return PageType.START
         lowered = path.lower()
-        if any(part in lowered for part in ("/list", "/products", "/search", "/category")):
+        if _LIST.search(lowered) or any(
+            part in lowered for part in ("/list", "/products", "/search", "/category")
+        ):
             return PageType.LIST
         return PageType.DETAIL
 
     def links(self, snapshot: PageSnapshot) -> list[str]:
-        """Return all links for subsequent global policy filtering."""
-        return list(snapshot.links)
+        """Rank likely detail links first, preserving page order within each group."""
+        return sorted(
+            (link for link in snapshot.links if not _ACCOUNT.search(link)), key=link_priority
+        )
 
 
 class ExampleNavigationAdapter(GenericNavigationAdapter):

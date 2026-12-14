@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from uuid import UUID
-
 from article_crawler.models.articles import Article
 from article_crawler.models.monitoring import (
     CollectionResult,
@@ -79,6 +77,6 @@ class CollectionQueryService:
             target = await uow.targets.get(target_id)
         return [target] if target is not None else []
 
-    async def get_article(self, article_id: UUID) -> Article | None:
+    async def get_article(self, canonical_url: str) -> Article | None:
         async with self._uow_factory() as uow:
-            return await uow.articles.get_by_id(article_id)
+            return await uow.articles.get_by_url(normalize_url(canonical_url))

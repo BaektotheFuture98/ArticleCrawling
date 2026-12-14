@@ -2,21 +2,23 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections import Counter
 from collections.abc import Callable
 from datetime import datetime
+from hashlib import sha256
 from urllib.parse import urlsplit
 from uuid import uuid4
 
 import structlog
 
-from article_crawler.models.collection import DiscoveryWindowPolicy
+from article_crawler.models.articles import ArticleCandidate
+from article_crawler.models.collection import CollectionWindow, DiscoveryWindowPolicy
 from article_crawler.models.models import CrawlExecution, PageItem, PageSnapshot, utc_now
 from article_crawler.models.monitoring import (
     CollectionBatchResult,
     CollectionFailure,
     CollectionResult,
 )
-from article_crawler.models.policies import normalize_url
 from article_crawler.protocols.extractor import ArticleExtractorResolver
 from article_crawler.protocols.monitoring import (
     CrawlRunner,
@@ -77,27 +79,44 @@ class ArticleCollectionService:
                 return None
             return await self._run_claimed_target(claim)
 
-    async def _run_claimed_target(self, claim: TargetClaim) -> CollectionResult:
+    async def replay(self, target_id: int, window: CollectionWindow) -> CollectionResult:
+        """Revisit the registered source without moving the scheduled attempt cursor."""
+        async with self._uow_factory.claim_target(target_id) as claim:
+            if claim is None:
+                raise RuntimeError("target is disabled or already being collected")
+            return await self._run_claimed_target(claim, window)
+
+    async def _run_claimed_target(
+        self, claim: TargetClaim, replay: CollectionWindow | None = None
+    ) -> CollectionResult:
         target = claim.target
         run_id = uuid4()
-        window = self._window_policy.calculate(target=target, now=self._clock())
+        window = replay or self._window_policy.calculate(target=target, now=self._clock())
 
         counters = {"discovered": 0, "inserted": 0, "duplicate": 0}
+        quality: Counter[str] = Counter()
         extraction_failures = 0
-        processed_urls: set[str] = set()
-        processed_lock = asyncio.Lock()
-        counter_lock = asyncio.Lock()
+        pending: dict[str, ArticleCandidate] = {}
+        seen: set[str] = set()
+        fingerprints: set[bytes] = set()
+        write_lock = asyncio.Lock()
 
-        async def reserve(url: str) -> bool:
-            async with processed_lock:
-                if url in processed_urls:
-                    return False
-                processed_urls.add(url)
-                return True
-
-        async def release(url: str) -> None:
-            async with processed_lock:
-                processed_urls.discard(url)
+        async def flush() -> None:
+            async with write_lock:
+                if not pending:
+                    return
+                batch = list(pending.values())
+                pending.clear()
+                async with self._uow_factory() as uow:
+                    # Consistent lock order when different targets share several URLs.
+                    for url in sorted(item.canonical_url for item in batch):
+                        await uow.lock_article(url)
+                    await claim.ensure_active()
+                    inserted = await uow.articles.insert_new(batch)
+                    await uow.commit()
+                counters["discovered"] += len(batch)
+                counters["inserted"] += inserted
+                counters["duplicate"] += len(batch) - inserted
 
         async def observe(snapshot: PageSnapshot, items: list[PageItem]) -> None:
             del items
@@ -107,8 +126,7 @@ class ArticleCollectionService:
             try:
                 candidates = await extractor.extract_articles(snapshot)
             except Exception as error:
-                async with counter_lock:
-                    extraction_failures += 1
+                extraction_failures += 1
                 self._log.warning(
                     "article_extraction_failed",
                     target_id=str(target.id),
@@ -118,25 +136,37 @@ class ArticleCollectionService:
                     error_type=type(error).__name__,
                 )
                 return
+            if not candidates:
+                quality["pages_without_candidate"] += 1
             for candidate in candidates:
+                quality["candidates"] += 1
+                for field in ("published_at", "category", "subcategory", "reporter"):
+                    if getattr(candidate, field) is None:
+                        quality["missing_" + field] += 1
                 if not window.contains(candidate.published_at):
                     continue
-                canonical = normalize_url(candidate.url, remove_tracking=True)
-                if not await reserve(canonical):
+                publisher = candidate.publisher or target.publisher
+                if not publisher or not publisher.strip():
+                    quality["missing_publisher"] += 1
+                    extraction_failures += 1
+                    self._log.warning(
+                        "article_publisher_missing",
+                        target_id=str(target.id),
+                        url=candidate.canonical_url,
+                    )
                     continue
-                normalized = candidate.model_copy(update={"url": canonical})
-                try:
-                    async with self._uow_factory() as uow:
-                        await uow.lock_article(canonical)
-                        await claim.ensure_active()
-                        insertion = await uow.articles.insert_or_get(normalized)
-                        await uow.commit()
-                except Exception:
-                    await release(canonical)
-                    raise
-                async with counter_lock:
-                    counters["discovered"] += 1
-                    counters["inserted" if insertion.inserted else "duplicate"] += 1
+                canonical = candidate.canonical_url
+                if canonical in seen:
+                    continue
+                seen.add(canonical)
+                # Identical text can be syndicated. Only canonical URLs determine identity.
+                fingerprint = sha256(" ".join(candidate.ar_content.split()).encode()).digest()
+                if fingerprint in fingerprints:
+                    quality["repeated_body"] += 1
+                fingerprints.add(fingerprint)
+                pending[canonical] = candidate.model_copy(update={"publisher": publisher})
+                if len(pending) >= 20:
+                    await flush()
 
         execution = CrawlExecution(
             job_id=run_id,
@@ -153,9 +183,12 @@ class ArticleCollectionService:
             window_end=window.end.isoformat(),
         )
         try:
-            crawl_result = await self._crawler.crawl_site(
-                target.to_crawl_request(), execution=execution
-            )
+            try:
+                crawl_result = await self._crawler.crawl_site(
+                    target.to_crawl_request(), execution=execution
+                )
+            finally:
+                await flush()
             failed_pages = crawl_result.failed_pages + extraction_failures
             if failed_pages:
                 raise IncompleteCollectionError(failed_pages)
@@ -166,12 +199,16 @@ class ArticleCollectionService:
                 crawl_run_id=str(run_id),
                 duration=time.perf_counter() - timer,
                 error_type=type(error).__name__,
+                quality=dict(quality),
+                inserted_articles=counters["inserted"],
                 failed_pages=getattr(error, "failed_pages", None),
             )
-            await claim.finish(completed_at=self._clock())
+            if replay is None:
+                await claim.finish(completed_at=self._clock())
             raise
 
-        await claim.finish(completed_at=self._clock())
+        if replay is None:
+            await claim.finish(completed_at=self._clock())
         result = CollectionResult(
             target_id=target.id,
             crawl_run_id=run_id,
@@ -184,6 +221,7 @@ class ArticleCollectionService:
         self._log.info(
             "article_collection_completed",
             duration=time.perf_counter() - timer,
+            quality=dict(quality),
             **result.model_dump(),
         )
         return result

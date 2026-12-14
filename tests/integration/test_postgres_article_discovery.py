@@ -3,7 +3,6 @@ from __future__ import annotations
 import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from uuid import NAMESPACE_URL, uuid5
 
 import pytest
 import sqlalchemy as sa
@@ -77,9 +76,10 @@ async def test_postgres_collection_retries_without_duplicating_or_editing_articl
             target = await uow.targets.create(CrawlTargetCreate(url="https://example.com/feed"))
             await uow.commit()
         original = ArticleCandidate(
-            url="https://example.com/article?utm_source=test",
-            title="기사 제목",
-            content="원문",
+            publisher="예시신문",
+            canonical_url="https://example.com/article?utm_source=test",
+            ar_title="기사 제목",
+            ar_content="원문",
             published_at=now - timedelta(minutes=1),
         )
         first_service = ArticleCollectionService(
@@ -103,7 +103,7 @@ async def test_postgres_collection_retries_without_duplicating_or_editing_articl
         retry_service = ArticleCollectionService(
             crawler=Runner(),
             article_extractors=ArticleExtractorRegistry(
-                default=Extractor(original.model_copy(update={"content": "수정본"}))
+                default=Extractor(original.model_copy(update={"ar_content": "수정본"}))
             ),
             uow_factory=store,
             clock=lambda: retry_at,
@@ -116,13 +116,13 @@ async def test_postgres_collection_retries_without_duplicating_or_editing_articl
         assert retried.target_id == target.id and retried.duplicate_articles == 1
         async with store() as uow:
             stored_target = await uow.targets.get(target.id)
-            article_id = uuid5(NAMESPACE_URL, "https://example.com/article")
-            article = await uow.articles.get_by_id(article_id)
+            canonical_url = "https://example.com/article"
+            article = await uow.articles.get_by_url(canonical_url)
         assert stored_target is not None
         assert stored_target.last_crawled_at == retry_at
-        assert article is not None and article.id.version == 5
-        assert article.url == "https://example.com/article"
-        assert article.content == "원문"
+        assert article is not None
+        assert article.canonical_url == "https://example.com/article"
+        assert article.ar_content == "원문"
     finally:
         await store.close()
 

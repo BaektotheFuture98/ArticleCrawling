@@ -7,7 +7,6 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from itertools import count
 from types import TracebackType
-from uuid import UUID, uuid4
 
 from article_crawler.models.articles import (
     Article,
@@ -84,18 +83,23 @@ class _Articles:
     async def close(self) -> None:
         return None
 
-    async def get_by_id(self, article_id: UUID) -> Article | None:
-        article = self._store._articles.get(article_id)
+    async def get_by_url(self, canonical_url: str) -> Article | None:
+        article = self._store._articles.get(canonical_url)
         return article.model_copy(deep=True) if article else None
 
+    async def insert_new(self, candidates: list[ArticleCandidate]) -> int:
+        count = 0
+        for candidate in candidates:
+            if (await self.insert_or_get(candidate)).inserted:
+                count += 1
+        return count
+
     async def insert_or_get(self, candidate: ArticleCandidate) -> ArticleInsertResult:
-        existing = next(
-            (item for item in self._store._articles.values() if item.url == candidate.url), None
-        )
+        existing = self._store._articles.get(candidate.canonical_url)
         if existing is not None:
             return ArticleInsertResult(article=existing.model_copy(deep=True), inserted=False)
-        article = Article(id=uuid4(), **candidate.model_dump())
-        self._store._articles[article.id] = article
+        article = Article.for_insert(candidate)
+        self._store._articles[article.canonical_url] = article
         return ArticleInsertResult(article=article.model_copy(deep=True), inserted=True)
 
 
@@ -106,7 +110,7 @@ class InMemoryMonitoringStore:
         self._targets: dict[int, CrawlTarget] = {}
         self._target_ids = count(1)
         self._claimed_targets: set[int] = set()
-        self._articles: dict[UUID, Article] = {}
+        self._articles: dict[str, Article] = {}
         self._lock = asyncio.Lock()
         self.targets = _Targets(self)
         self.articles = _Articles(self)

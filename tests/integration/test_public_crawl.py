@@ -41,7 +41,10 @@ async def browser_engine() -> AsyncIterator[BrowserCrawlerEngine]:
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_browser_collects_an_article_with_delayed_body(test_site_url: str) -> None:
+@pytest.mark.parametrize(
+    "path", ["/test-site/dynamic-news", "/test-site/dynamic-news/story?semantic=true"]
+)
+async def test_browser_collects_an_article_with_delayed_body(test_site_url: str, path: str) -> None:
     container = build_container(
         Settings(_env_file=None, repository="memory", allow_private_networks=True)
     )
@@ -49,13 +52,15 @@ async def test_browser_collects_an_article_with_delayed_body(test_site_url: str)
 
     async def observe(snapshot: PageSnapshot, items: list[PageItem]) -> None:
         extractor = container.article_extractor_registry.get("127.0.0.1")
-        bodies.extend(article.content for article in await extractor.extract_articles(snapshot))
+        for article in await extractor.extract_articles(snapshot):
+            assert article.canonical_url == snapshot.url
+            bodies.append(article.ar_content)
 
     await container.start()
     try:
         result = await container.crawl_service.crawl_site(
             CrawlRequest(
-                start_url=f"{test_site_url}/test-site/dynamic-news",
+                start_url=f"{test_site_url}{path}",
                 max_pages=2,
                 max_depth=1,
                 request_delay_seconds=0,
@@ -67,7 +72,7 @@ async def test_browser_collects_an_article_with_delayed_body(test_site_url: str)
     finally:
         await container.close()
 
-    assert result.succeeded_pages == 2
+    assert result.succeeded_pages == (1 if "semantic" in path else 2)
     assert result.failed_pages == 0
     assert bodies == ["The full story becomes visible after rendering."]
 
@@ -163,3 +168,23 @@ async def test_browser_crawl_respects_max_pages(
     )
 
     assert len(result.items) == 1
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_default_page_budget_goes_to_articles_after_one_hundred_menus(
+    test_site_url: str, browser_engine: BrowserCrawlerEngine
+) -> None:
+    result = await browser_engine.crawl(
+        CrawlRequest(
+            start_url=f"{test_site_url}/front",
+            respect_robots_txt=False,
+            request_delay_seconds=0,
+        ),
+        CrawlContext(domain="127.0.0.1"),
+    )
+    assert result.succeeded_pages == 20 and not result.failed_pages
+    assert {item.url for item in result.items} == {
+        f"{test_site_url}/front",
+        *(f"{test_site_url}/article/{index}" for index in range(19)),
+    }

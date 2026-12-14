@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import argparse
+from datetime import UTC, datetime
 from pathlib import Path
-from uuid import UUID
 
 from article_crawler.composition import build_collection_container, build_container
 from article_crawler.config import Settings
+from article_crawler.models.collection import CollectionWindow
 from article_crawler.models.monitoring import (
     ConfigureTargetRequest,
     CrawlTargetCreate,
@@ -55,12 +56,18 @@ def build_parser() -> argparse.ArgumentParser:
     targets.add_argument("--enabled", action=argparse.BooleanOptionalAction)
     run = commands.add_parser("run", help="Run one registered target now")
     run.add_argument("target_id", type=parse_target_id)
+    run.add_argument(
+        "--since", type=datetime.fromisoformat, help="Replay start (inclusive ISO 8601 with offset)"
+    )
+    run.add_argument(
+        "--until", type=datetime.fromisoformat, help="Replay end (exclusive ISO 8601 with offset)"
+    )
     commands.add_parser("run-all", help="Run all enabled targets once")
     status = commands.add_parser("status", help="Show current collection target state")
     status.add_argument("--target-id", type=parse_target_id)
     status.add_argument("--limit", type=int, default=50)
     article = commands.add_parser("article", help="Read one article, including its body")
-    article.add_argument("article_id", type=UUID)
+    article.add_argument("canonical_url")
     auth = commands.add_parser("validate-session", help="Check an authentication profile")
     auth.add_argument("auth_profile")
     return parser
@@ -105,11 +112,20 @@ async def execute(arguments: argparse.Namespace, settings: Settings) -> object:
             case "status":
                 return await queries.get_crawl_status(**options)
             case "article":
-                article = await queries.get_article(arguments.article_id)
+                article = await queries.get_article(arguments.canonical_url)
                 if article is None:
                     raise ValueError("article was not found")
                 return article
             case "run":
+                if arguments.since is not None or arguments.until is not None:
+                    start, end = arguments.since, arguments.until
+                    if not start or not end or not start.tzinfo or not end.tzinfo or start >= end:
+                        raise ValueError("Expected an ordered interval with timezone offsets")
+                    await application.start()
+                    return await application.collection_service.replay(
+                        arguments.target_id,
+                        CollectionWindow(start=start.astimezone(UTC), end=end.astimezone(UTC)),
+                    )
                 await application.start()
                 return await queries.run_target(arguments.target_id)
             case "run-all":

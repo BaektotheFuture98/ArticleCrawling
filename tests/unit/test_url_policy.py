@@ -62,3 +62,41 @@ def test_link_policy_applies_domain_depth_and_patterns() -> None:
     assert not policy.allows("https://example.com/docs/private/one", depth=2)
     assert not policy.allows("https://other.example/docs/one", depth=1)
     assert not policy.allows("https://example.com/docs/one", depth=3)
+
+
+def test_legacy_encoded_identifiers_remain_distinct() -> None:
+    for key in ("%B0%A1", "%B0%A2"):
+        url = f"https://example.org/read?key={key}&key=a"
+        assert normalize_url(url + "&utm_source=site") == url
+
+
+def test_generic_navigation_prioritizes_articles_over_menus() -> None:
+    from article_crawler.crawler.router import GenericNavigationAdapter
+    from article_crawler.models.models import PageSnapshot
+
+    links = [f"https://example.org/menu/{i}" for i in range(100)]
+    detail = ["https://example.org/news/articleView.html?idxno=15", "https://example.org/view/42"]
+    page = PageSnapshot(url="https://example.org/", html="", links=links + detail)
+    assert GenericNavigationAdapter().links(page) == detail + links
+
+
+def test_navigation_avoids_account_and_numbered_gallery_list() -> None:
+    from article_crawler.crawler.router import GenericNavigationAdapter
+    from article_crawler.models.models import PageSnapshot
+
+    stories = [
+        "/articles/example-story.html",
+        "/ReadNews.aspx?no=3",
+        "/news/sports/123456",
+        "/sports/2026/12/14/ABC/",
+    ]
+    snapshot = PageSnapshot(
+        url="https://example.org/",
+        html="",
+        links=["/login", "/photoList/012345678", "/story/", *stories],
+    )
+    assert GenericNavigationAdapter().links(snapshot) == [
+        *stories,
+        "/story/",
+        "/photoList/012345678",
+    ]

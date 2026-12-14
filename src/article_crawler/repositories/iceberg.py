@@ -4,8 +4,6 @@ import asyncio
 from collections.abc import Callable
 from contextlib import suppress
 from functools import cached_property
-from typing import Any
-from uuid import NAMESPACE_URL, UUID, uuid5
 
 import pyarrow as pa
 from pyiceberg.catalog import Catalog, load_catalog
@@ -15,17 +13,25 @@ from pyiceberg.expressions.literals import literal
 from pyiceberg.table import Table
 
 from article_crawler.config import IcebergSettings
-from article_crawler.models.articles import Article, ArticleCandidate, ArticleInsertResult
+from article_crawler.models.articles import (
+    Article,
+    ArticleCandidate,
+    ArticleInsertResult,
+    ArticleMetadata,
+)
 
 _ARTICLE_SCHEMA = pa.schema(
     [
-        pa.field("id", pa.string(), nullable=False),
-        pa.field("canonical_url", pa.string(), nullable=False),
-        pa.field("title", pa.string(), nullable=False),
-        pa.field("content", pa.string(), nullable=False),
-        pa.field("reporter", pa.string()),
-        pa.field("publisher", pa.string()),
+        pa.field("canonical_url", pa.large_string(), nullable=False),
+        pa.field("ar_title", pa.large_string(), nullable=False),
+        pa.field("ar_content", pa.large_string(), nullable=False),
+        pa.field("reporter", pa.large_list(pa.field("element", pa.large_string(), nullable=False))),
+        pa.field("publisher", pa.large_string(), nullable=False),
         pa.field("published_at", pa.timestamp("us", tz="UTC")),
+        pa.field("category", pa.large_string()),
+        pa.field("subcategory", pa.large_string()),
+        pa.field("collected_at", pa.timestamp("us", tz="UTC"), nullable=False),
+        pa.field("ingested_at", pa.timestamp("us", tz="UTC"), nullable=False),
     ]
 )
 _ARTICLE_FIELDS = tuple(_ARTICLE_SCHEMA.names)
@@ -88,24 +94,25 @@ class IcebergArticleRepository:
             table.location().rstrip("/") != settings.table_location.rstrip("/")
         ):
             raise ValueError("Iceberg table location does not match the configured S3 path")
+        if not table.schema().as_arrow().equals(_ARTICLE_SCHEMA):
+            raise ValueError(
+                "Incompatible Iceberg article schema. Migrate the table before writing."
+            )
         return table
 
     @staticmethod
-    def _scan(
-        table: Table, predicate: BooleanExpression, *, include_content: bool = True
-    ) -> list[Article]:
-        fields = _ARTICLE_FIELDS
-        if not include_content:
-            fields = tuple(field for field in fields if field != "content")
-        rows = table.scan(row_filter=predicate, selected_fields=fields).to_arrow().to_pylist()
-        return [Article.model_validate({**row, "url": row["canonical_url"]}) for row in rows]
+    def _scan(table: Table, predicate: BooleanExpression) -> list[Article]:
+        rows = (
+            table.scan(row_filter=predicate, selected_fields=_ARTICLE_FIELDS).to_arrow().to_pylist()
+        )
+        return [Article.model_validate(row) for row in rows]
 
-    def _read(self, predicate: BooleanExpression, *, include_content: bool = True) -> list[Article]:
+    def _read(self, predicate: BooleanExpression) -> list[Article]:
         try:
             table = self._load_table()
         except NoSuchTableError:
             return []
-        return self._scan(table, predicate, include_content=include_content)
+        return self._scan(table, predicate)
 
     @staticmethod
     def _first(rows: list[Article]) -> Article | None:
@@ -113,38 +120,73 @@ class IcebergArticleRepository:
             raise ValueError("multiple articles match an Iceberg article identity")
         return rows[0] if rows else None
 
-    async def find_metadata_by_urls(self, urls: list[str]) -> dict[str, Article]:
+    async def find_metadata_by_urls(self, urls: list[str]) -> dict[str, ArticleMetadata]:
         if not urls:
             return {}
         predicate = In(term=_CANONICAL_URL, values={literal(url) for url in urls})
-        rows = await self._run(lambda: self._read(predicate, include_content=False))
-        return {row.url: row for row in rows}
 
-    async def get_by_id(self, article_id: UUID) -> Article | None:
-        predicate = EqualTo(term=Reference("id"), value=literal(str(article_id)))
+        def read_metadata() -> dict[str, ArticleMetadata]:
+            try:
+                table = self._load_table()
+            except NoSuchTableError:
+                return {}
+            fields = tuple(ArticleMetadata.model_fields)
+            rows = table.scan(row_filter=predicate, selected_fields=fields).to_arrow().to_pylist()
+            return {row["canonical_url"]: ArticleMetadata.model_validate(row) for row in rows}
+
+        return await self._run(read_metadata)
+
+    async def get_by_url(self, canonical_url: str) -> Article | None:
+        predicate = EqualTo(term=_CANONICAL_URL, value=literal(canonical_url))
         return await self._run(lambda: self._first(self._read(predicate)))
 
-    @staticmethod
-    def _arrow_row(article: Article) -> dict[str, Any]:
-        row = article.model_dump(exclude={"url"})
-        row["id"] = str(article.id)
-        row["canonical_url"] = article.url
-        return row
+    async def insert_new(self, candidates: list[ArticleCandidate]) -> int:
+        if not candidates:
+            return 0
+        return await self._run(lambda: self._insert_new(candidates))
+
+    def _insert_new(self, candidates: list[ArticleCandidate]) -> int:
+        unique: dict[str, ArticleCandidate] = {}
+        for candidate in candidates:
+            unique.setdefault(candidate.canonical_url, candidate)
+        predicate = In(term=_CANONICAL_URL, values={literal(url) for url in unique})
+        for attempt in range(3):
+            table = self._load_table(create=True)
+            # Read only keys for repeat observations. Never rewrite the original article.
+            rows = table.scan(row_filter=predicate, selected_fields=("canonical_url",)).to_arrow()
+            existing = rows.column("canonical_url").to_pylist()
+            if len(existing) != len(set(existing)):
+                raise ValueError("multiple articles match an Iceberg article identity")
+            fresh = [
+                Article.for_insert(c).model_dump()
+                for url, c in unique.items()
+                if url not in existing
+            ]
+            if not fresh:
+                return 0
+            try:
+                outcome = table.upsert(
+                    pa.Table.from_pylist(fresh, schema=_ARTICLE_SCHEMA),
+                    join_cols=["canonical_url"],
+                    when_matched_update_all=False,
+                )
+                return int(outcome.rows_inserted)
+            except CommitFailedException:
+                if attempt == 2:
+                    raise
+        raise AssertionError("Iceberg write retry exhausted without an outcome")
 
     def _insert_or_get(self, candidate: ArticleCandidate) -> ArticleInsertResult:
-        predicate = EqualTo(term=_CANONICAL_URL, value=literal(candidate.url))
+        predicate = EqualTo(term=_CANONICAL_URL, value=literal(candidate.canonical_url))
         for attempt in range(3):
             table = self._load_table(create=True)
             found = self._first(self._scan(table, predicate))
             if found is not None:
                 return ArticleInsertResult(article=found, inserted=False)
-            article = Article(
-                id=uuid5(NAMESPACE_URL, candidate.url),
-                **candidate.model_dump(),
-            )
+            article = Article.for_insert(candidate)
             try:
                 outcome = table.upsert(
-                    pa.Table.from_pylist([self._arrow_row(article)], schema=_ARTICLE_SCHEMA),
+                    pa.Table.from_pylist([article.model_dump()], schema=_ARTICLE_SCHEMA),
                     join_cols=["canonical_url"],
                     when_matched_update_all=False,
                 )

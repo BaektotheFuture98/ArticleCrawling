@@ -39,16 +39,18 @@ async def test_claim_is_exclusive_and_cannot_finish_after_closing() -> None:
 @pytest.mark.asyncio
 async def test_insert_or_get_reuses_article_identity_for_one_url() -> None:
     store = InMemoryMonitoringStore()
-    candidate = ArticleCandidate(url="https://example.com/a", title="A", content="body")
+    candidate = ArticleCandidate(
+        publisher="예시신문", canonical_url="https://example.com/a", ar_title="A", ar_content="body"
+    )
 
     async with store() as uow:
         first = await uow.articles.insert_or_get(candidate)
         second = await uow.articles.insert_or_get(
-            candidate.model_copy(update={"content": "a concurrent candidate"})
+            candidate.model_copy(update={"ar_content": "a concurrent candidate"})
         )
 
     assert first.inserted
     assert not second.inserted
-    assert first.article.id == second.article.id
+    assert first.article.canonical_url == second.article.canonical_url
     assert len(store._articles) == 1
-    assert second.article.content == "body"
+    assert second.article.ar_content == "body"
