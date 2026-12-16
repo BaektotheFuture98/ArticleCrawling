@@ -3,14 +3,6 @@ from __future__ import annotations
 from enum import StrEnum
 
 
-class CrawlJobStatus(StrEnum):
-    """Lifecycle state for a persisted crawl job."""
-
-    RUNNING = "RUNNING"
-    COMPLETED = "COMPLETED"
-    FAILED = "FAILED"
-
-
 class PageType(StrEnum):
     """Router labels used during traversal."""
 
@@ -27,7 +19,5 @@ class ErrorCode(StrEnum):
     UNSUPPORTED_SITE = "UNSUPPORTED_SITE"
     AUTHENTICATION_REQUIRED = "AUTHENTICATION_REQUIRED"
     AUTHENTICATION_FAILED = "AUTHENTICATION_FAILED"
-    SESSION_EXPIRED = "SESSION_EXPIRED"
     NAVIGATION_ERROR = "NAVIGATION_ERROR"
-    EXTRACTION_ERROR = "EXTRACTION_ERROR"
     CRAWL_LIMIT_EXCEEDED = "CRAWL_LIMIT_EXCEEDED"

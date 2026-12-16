@@ -66,19 +66,9 @@ class AuthenticationFailedError(CrawlError):
     default_message = "등록된 인증 프로필로 로그인하지 못했습니다."
 
 
-class SessionExpiredError(CrawlError):
-    code = ErrorCode.SESSION_EXPIRED
-    default_message = "저장된 인증 세션이 만료되었습니다."
-
-
 class NavigationError(CrawlError):
     code = ErrorCode.NAVIGATION_ERROR
     default_message = "페이지에 접속하지 못했습니다."
-
-
-class ExtractionError(CrawlError):
-    code = ErrorCode.EXTRACTION_ERROR
-    default_message = "페이지 데이터를 추출하지 못했습니다."
 
 
 class CrawlLimitExceededError(CrawlError):

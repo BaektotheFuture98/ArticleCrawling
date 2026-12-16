@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
@@ -71,10 +71,3 @@ class ArticleInsertResult(BaseModel):
 
     article: Article
     inserted: bool
-
-
-class ArticleExtractionMetadata(BaseModel):
-    """Optional adapter diagnostics kept outside final article persistence."""
-
-    extractor: str
-    values: dict[str, Any] = Field(default_factory=dict)

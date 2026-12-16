@@ -13,3 +13,7 @@ data/failures/*
 data/screenshots/*
 tests
 docs
+.DS_Store
+outputs/
+.agents/
+.codex/

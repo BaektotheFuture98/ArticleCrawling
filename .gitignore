@@ -17,3 +17,5 @@ data/screenshots/*
 !data/results/.gitkeep
 !data/failures/.gitkeep
 !data/screenshots/.gitkeep
+.DS_Store
+/outputs/
